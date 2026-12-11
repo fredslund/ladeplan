@@ -1435,6 +1435,23 @@ test("split: override days and another one-way distance don't count", () => {
   assert.deepStrictEqual([moved.nOut, moved.nBack, moved.f], [0, 0, 0.5]);
 });
 
+test("split: stays at half until there are plain readings both ways", () => {
+  const days = [5, 6, 7, 8, 9].map(i => st(i, 78, 80, 80 - 28.5));
+  const e = consEstimate(cS([0, 1, 2, 3, 4].map(BACK).concat(days)), new Date(T0 + 10 * DAYMS));
+  assert.deepStrictEqual([e.f, e.nOut, e.nBack], [0.5, 0, 5]);
+  assert.strictEqual(consEstimate(cS([0, 1, 2, 3, 4].map(OUT).concat(days)), new Date(T0 + 10 * DAYMS)).f, 0.5);
+});
+
+test("split: a stretch left out as an outlier doesn't move it", () => {
+  const base = [OUT(0), OUT(1), ...[2, 3, 4, 5].map(BACK), ...[6, 7, 8, 9].map(i => st(i, 78, 80, 80 - 28.5))];
+  const day = new Date(T0 + 12 * DAYMS), clean = consEstimate(cS(base), day);
+  const e = consEstimate(cS([...base, st(10, 39, 80, 80 - 21.45, { leg: "out" })]), day);   // 55/100 km, read late
+  assert.strictEqual(e.rows[10].why, "outlier");
+  assert.ok(Math.abs(e.f - clean.f) < 1e-9, `${e.f} vs ${clean.f}`);
+  assert.deepStrictEqual([e.nOut, e.nBack], [2, 4]);
+  assert.ok(Math.abs(e.rate - clean.rate) < 1e-9);
+});
+
 test("split: clamped to 30–70%", () => {
   const lo = i => st(i, 39, 80, 80 - 6.24, { leg: "out" }), hi = i => st(i, 39, 80, 80 - 22.62, { leg: "back" });   // 16 vs 58
   const e = consEstimate(cS([...Array(10)].map((_, i) => lo(i)).concat([...Array(10)].map((_, i) => hi(10 + i)))), new Date(T0 + 19 * DAYMS));

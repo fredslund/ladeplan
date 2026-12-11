@@ -220,19 +220,23 @@ function consEstimate(s, day){
   // The out/back split from plain days, then each stretch's points as a whole-day equivalent
   const plain=leg=>used.filter(r=>r.leg===leg && Math.abs(r.km-s.kmOneWay)<0.5), pk=SPLIT_PRIOR*s.kmOneWay;
   const side=rs=>(rs.reduce((a,r)=>a+w(r)*r.pts, 0)+prior*pk/100)/(rs.reduce((a,r)=>a+w(r)*r.km, 0)+pk);
-  const outs=plain("out"), backs=plain("back");
-  const f=outs.length+backs.length ? Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, side(outs)/(side(outs)+side(backs)))) : 0.5;
-  for (const r of rows){
-    const k=r.leg==="out" ? 0.5/f : r.leg==="back" ? 0.5/(1-f) : 1;
-    r.dayPts=r.pts==null ? null : r.pts*k; r.dayRate=r.rate==null ? null : r.rate*k;
-  }
+  // Half until there are plain stretches both ways (one side alone would only be compared with the season value)
+  const learnSplit=()=>{ const outs=plain("out"), backs=plain("back");
+    const f=outs.length && backs.length ? Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, side(outs)/(side(outs)+side(backs)))) : 0.5;
+    for (const r of rows){
+      const k=r.leg==="out" ? 0.5/f : r.leg==="back" ? 0.5/(1-f) : 1;
+      r.dayPts=r.pts==null ? null : r.pts*k; r.dayRate=r.rate==null ? null : r.rate*k;
+    }
+    return { f, nOut:outs.length, nBack:backs.length };
+  };
+  let split=learnSplit();
   if (used.length>=5){
     const rs=used.map(r=>r.dayRate).sort((a,b)=>a-b), m=rs.length/2, med=rs.length%2 ? rs[Math.floor(m)] : (rs[m-1]+rs[m])/2;
     for (const r of used) if (Math.abs(r.dayRate/med-1)>CONS_OUT) r.why="outlier";
-    used=used.filter(r=>!r.why);
+    // Learn the split again without the outliers (no second outlier pass)
+    if (used.some(r=>r.why)){ used=used.filter(r=>!r.why); split=learnSplit(); }
   }
   const n=used.length, active=n>0 && (s.useEstCons===true || (s.useEstCons==null && n>=CONS_AUTO));
-  const split={ f, nOut:outs.length, nBack:backs.length };
   if (!n) return { rate:prior, prior, pm:0, n:0, active:false, kwh:prior*B/100, ...split, rows };
   const D=used.reduce((a,r)=>a+w(r)*r.km, 0)+CONS_PRIOR_KM;
   const rate=(used.reduce((a,r)=>a+w(r)*r.dayPts, 0)+prior*CONS_PRIOR_KM/100)/D*100;
