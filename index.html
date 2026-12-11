@@ -254,6 +254,7 @@ a.inl{color:var(--known)}
   </header>
   <p class="note">What the app assumes happened, for checking against the car. Drives follow your schedule and km corrections; charging is what the plan showed (assumed) or what you chose; readings are levels you set from the car. Kept for 120 days.</p>
   <section class="card lday" id="chargeCard" aria-labelledby="chargeTitle"></section>
+  <section class="card lday" id="consCard" aria-labelledby="consTitle"></section>
   <div id="logList" class="view"></div>
   <div class="row"><button type="button" class="btn ghost" id="logCsv">Copy as CSV</button><span class="note" id="logCsvMsg" aria-live="polite"></span></div>
   <textarea class="csvout" id="logCsvOut" readonly hidden aria-label="History as CSV"></textarea>
@@ -298,6 +299,8 @@ a.inl{color:var(--known)}
       </div>
       <p class="note">Tap a month to change its season. Each trip uses the value for its own date. <span id="consNow"></span></p>
       <div class="months" id="months"></div>
+      <p class="note" id="consEst"></p>
+      <label class="check" id="consUseRow" hidden><input type="checkbox" id="consUse"> Use the learned consumption instead of the season values</label>
     
   </section>
   <section class="card set">
@@ -343,7 +346,7 @@ import {
   H, STORE, LIMITS, getPath, setPath, clampSetting, pad, dateKey, DOW, shortDay,
   startOfDay, addDays, atTime, hhmm, hm5, dayLabel, SEASON, isTariffWinter, wpow, parsePrices, demoData,
   buildHours, plan, cheapLimit, fmtKr, pct, decide, settingsFrom, kmOn, patternKm, commitFrom, addCharge, notePlanned, logReading, relogKm, levelEst, readingEst, rollLevel, readingQuestion, explainReading, addErrand, setErrand,
-  recordHistory, addReading, addLevel, correctDrive, historyCsv, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp
+  recordHistory, addReading, addLevel, correctDrive, historyCsv, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate
 } from "./ladeplan.js";
 
 /* ---------- storage ---------- */
@@ -883,6 +886,7 @@ function bindInputs(){
     XD = XD?.kind==="charge" ? null : { kind:"charge", start:hhmm(t), end:hhmm(Math.ceil((t+H)/H)*H), limit:lim }; renderExtra(); if (XD) document.getElementById("xStart").focus();
   });
   document.getElementById("capUse").addEventListener("change", e=>{ S.useEstCap=e.target.checked; saveSettings(); renderCap(); recompute(); });
+  document.getElementById("consUse").addEventListener("change", e=>{ S.useEstCons=e.target.checked; saveSettings(); recompute(); });
   document.getElementById("reload").addEventListener("click",()=>{ DEMO=false; load(); });
   document.getElementById("demo").addEventListener("click",()=>{ DEMO=true; load(); });
 }
@@ -895,6 +899,27 @@ function renderCap(){
   note.innerHTML=!e.n ? `Log charging with the wallbox's kWh in <a href="#log" class="inl">History</a> to estimate the usable capacity.`
     : `Estimated usable capacity: ${capText(e)}, at the charging efficiency set. `
       + (e.active ? `The plan uses ${e.B.toFixed(1)} kWh.` : S.useEstCap===false ? "Not in use." : `Used once 3 charges have a start % read from the car.`);
+}
+
+// Settings: the consumption learned from readings after drives (consEstimate()) and whether trips use it
+const consText=e=>`${Math.round(e.rate)} ± ${Math.max(1, Math.round(e.pm))}% per 100 km`;
+function renderCons(){
+  const e=consEstimate(S, new Date()), note=document.getElementById("consEst");
+  document.getElementById("consUseRow").hidden=!e.n; document.getElementById("consUse").checked=e.active;
+  note.textContent=!e.n ? "Readings after drives teach the app your real consumption."
+    : `Learned: ${consText(e)} (≈ ${e.kwh.toFixed(1)} kWh/100 km at ${Math.round(capacity(S))} kWh), ${Math.round(e.rate*2*S.kmOneWay/100)}% per commute day, from ${e.n} drive${e.n>1?"s":""}. `
+      + (e.active ? "In use." : S.useEstCons===false ? "Not in use." : "Used once 5 drives are learned.");
+  const k=S.seasons[new Date().getMonth()];
+  document.getElementById("consNow").textContent=`Now: ${SEASON[k].toLowerCase()}, ${S.cons[k]} kWh/100 km${e.active ? "; trips use the learned value below" : ""}.`;
+}
+// History: the readings after drives that consEstimate() learns from, and why any are left out
+const LEG={ day:"round trip", out:"to work", back:"home", errand:"extra drive", mixed:"several drives" };
+function renderConsLog(){
+  const box=document.getElementById("consCard"), e=consEstimate(S, new Date());
+  const day=t=>{ const d=new Date(t); return `${DOW[d.getDay()]} ${d.getDate()}/${d.getMonth()+1}`; };
+  const rows=[...e.rows].reverse().map(r=>`<div class="lrow"><span class="when">${day(r.at)}</span><span class="what">${Math.round(r.km)} km · ${Math.round(r.pts)} points<small>${r.rate==null ? "" : `${Math.round(r.rate)}% per 100 km · `}${LEG[r.leg]||r.leg}${r.why?` · left out: ${r.why}`:""}</small></span><span class="val"></span></div>`).join("");
+  box.innerHTML=`<h2 class="sh" id="consTitle">Drives for consumption</h2>
+    <p class="note">${e.n ? `${consText(e)} from ${e.n} drive${e.n>1?"s":""}${e.active?", in use":""}.` : "Readings after drives appear here once you set the level from the car."}</p>${rows}`;
 }
 
 // History: logged charging sessions for the capacity estimate. LC: the Log charge form ({ at, date, from, to, kwh,
@@ -944,7 +969,7 @@ function renderCharges(){
 // History view: days newest first, entries in order within a day
 const CAUSE={ drove:"Distance corrected", "charging-short":"Charging didn't run fully", "charged-elsewhere":"Charged extra", ok:"Just off" };
 function renderLog(){
-  renderCharges();
+  renderCharges(); renderConsLog();
   const list=document.getElementById("logList"), now=new Date();
   if (!S.history.length){ list.innerHTML=`<p class="note">Nothing yet. Drives and charging appear here once they have happened.</p>`; return; }
   const kwh=(v, sign)=>`${v<0?"−":sign?"+":""}${Math.abs(v).toFixed(1)} kWh`;
@@ -989,7 +1014,7 @@ function recompute(){
     S.history=h.history; S.histAt=h.histAt;
     if (added){ saveSettings(); if (!document.getElementById("logView").hidden) renderLog(); }
   }
-  renderSocUpdate(now);
+  renderSocUpdate(now); renderCons();
   if (!DATA) return;
   const {hours, model}=buildHours(DATA.prices, DATA.weather, S, now);
   MODEL=model;
@@ -1069,7 +1094,7 @@ if (typeof document!=="undefined" && document.getElementById("decision")){
   });
   views();
   document.getElementById("tariffNow").textContent=`Now: ${isTariffWinter(Date.now())?"high":"low"} season.`;
-  bindInputs(); renderHeader(); renderCap(); renderWeek(); renderMonths(); renderTrips(new Date()); load();
+  bindInputs(); renderHeader(); renderCap(); renderWeek(); renderMonths(); renderCons(); renderTrips(new Date()); load();
   document.addEventListener("visibilitychange",()=>{ if (document.visibilityState==="visible") load(); });
 }
 </script>
