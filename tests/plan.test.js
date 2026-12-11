@@ -2,7 +2,7 @@
 // Usage: TZ=Europe/Copenhagen node tests/plan.test.js
 import fs from "node:fs";
 import assert from "node:assert";
-import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, drivesFor, drivesDone } from "../ladeplan.js";
+import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, drivesFor, drivesDone, backupFile, readBackup, backupNote } from "../ladeplan.js";
 
 if (process.env.TZ !== "Europe/Copenhagen") {
   console.error("Run with TZ=Europe/Copenhagen (the app assumes device time = Danish time).");
@@ -1490,6 +1490,48 @@ test("split not in use: half each way when the learned consumption is off", () =
   const s = cS(log, { useEstCons: false });
   assert.strictEqual(outShare(new Date("2026-12-14T00:00"), s), 0.5);
   assert.strictEqual(outShare(new Date("2026-12-14T00:00"), cS([])), 0.5);
+});
+
+/* ---------- backup ---------- */
+test("backup: round trip keeps everything and marks the backup time", () => {
+  const now = new Date("2026-12-11T20:15");
+  const s = settingsFrom(JSON.stringify({ kmOneWay: 41, soc: 63, history: [{ k: "reading", at: ms("2026-12-10T08:00"), pct: 60, estPct: 58 }, { k: "drive", at: ms("2026-12-10T17:00"), km: 78 }],
+    charges: [{ at: ms("2026-12-09T06:00"), from: 30, to: 80, kwh: 27 }] }));
+  const f = backupFile(s, now);
+  assert.strictEqual(f.name, "ladeplan-backup-2026-12-11.json");
+  const r = readBackup("\n  " + f.text + "\n");
+  assert.ok(r.ok, r.why);
+  assert.strictEqual(r.exported, now.getTime());
+  assert.deepStrictEqual(r.counts, { history: 2, readings: 1, charges: 1 });
+  assert.deepStrictEqual([r.s.kmOneWay, r.s.soc, r.s.backupAt], [41, 63, now.getTime()]);
+  assert.strictEqual(s.backupAt, null);   // backupFile doesn't change its input
+});
+
+test("backup: refuses what isn't a Ladeplan backup, or is from a newer version", () => {
+  const bad = "Not a Ladeplan backup.";
+  for (const t of ["", "hello", "[]", '{"app":"other","version":1,"data":{}}', '{"app":"ladeplan","version":1,"data":"x"}', '{"app":"ladeplan","version":1}', '{"app":"ladeplan","data":{}}'])
+    assert.deepStrictEqual(readBackup(t), { ok: false, why: bad }, t);
+  assert.deepStrictEqual(readBackup('{"app":"ladeplan","version":2,"exported":1,"data":{}}'), { ok: false, why: "Made by a newer version of Ladeplan." });
+});
+
+test("backup: junk values are cleaned like stored data on load", () => {
+  const r = readBackup(JSON.stringify({ app: "ladeplan", version: 1, exported: 1, data: { soc: "abc", kmOneWay: 9999, history: [{ k: "drive" }, { k: "reading", at: 5, pct: 50 }], backupAt: "x" } }));
+  assert.ok(r.ok);
+  assert.strictEqual(r.s.soc, DEF.soc);
+  assert.ok(r.s.kmOneWay < 9999);
+  assert.strictEqual(r.s.history.length, 1);
+  assert.strictEqual(r.s.backupAt, null);
+});
+
+test("backup: note says when, and nudges from 30 days", () => {
+  const at = t => ({ ...clone(DEF), backupAt: ms(t) });
+  const now = new Date("2026-12-11T00:10");
+  assert.strictEqual(backupNote(clone(DEF), now), "No backup yet.");
+  assert.strictEqual(backupNote(at("2026-12-11T00:05"), now), "Last backup today.");
+  assert.strictEqual(backupNote(at("2026-12-10T23:50"), now), "Last backup yesterday.");
+  assert.strictEqual(backupNote(at("2026-12-03T12:00"), now), "Last backup 3 Dec.");
+  assert.strictEqual(backupNote(at("2026-11-12T12:00"), now), "Last backup 12 Nov.");
+  assert.strictEqual(backupNote(at("2026-11-11T12:00"), now), "Last backup 30 days ago. Save one now?");
 });
 
 console.log(failed ? `\n${failed} failed` : "\nall passed");

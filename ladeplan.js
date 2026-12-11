@@ -25,6 +25,7 @@ const DEF = {
   history: [], histAt: null,           // what happened (drives, charging, readings, level set), see recordHistory()
   charges: [],                         // logged charging sessions { at, from, to, kwh, estStart, preheat }, see capEstimate()
   useEstCap: null,                     // use the estimated capacity: null = once 3+ sessions with a read start, or true/false
+  backupAt: null,                      // when a backup was last saved (ms), for the reminder in Settings
   useEstCons: null,                    // use the consumption learned from readings: null = once 5+ drives, or true/false
   chargeSkip: null,                    // end (ms) of the charge whose "Log this charge?" was skipped, see chargePrompt()
   commit: null                         // session choice: { kind: plan|manual|adhoc|none, until, windows, limit, at }
@@ -92,6 +93,7 @@ function settingsFrom(raw){
     .map(e=>({ at:e.at, from:e.from, to:e.to, kwh:e.kwh, estStart:e.estStart===true, preheat:e.preheat===true })).sort((a,b)=>a.at-b.at).slice(-CHARGES_MAX) : [];
   if (typeof s.useEstCap!=="boolean") s.useEstCap=null;
   if (typeof s.useEstCons!=="boolean") s.useEstCons=null;
+  if (!num(s.backupAt)) s.backupAt=null;
   if (!num(s.chargeSkip)) s.chargeSkip=null;
   return s;
 }
@@ -1029,9 +1031,37 @@ function committed(P, now, s, short, nextDrive, day, when){
     sub: home + (fc ? " Part of the price is a forecast." : "") };
 }
 
+/* ---------- backup ---------- */
+// A backup is the whole stored state in a small wrapper. Reading one checks it like stored data on load
+// (settingsFrom()), so a restore can't store anything the app wouldn't accept.
+const BACKUP_VERSION = 1;
+const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+// { name, text }: the file for a backup made at `now`, with backupAt set to it in the data
+function backupFile(s, now){
+  const t=now.getTime();
+  return { name:`ladeplan-backup-${dateKey(now)}.json`, text:JSON.stringify({ app:"ladeplan", version:BACKUP_VERSION, exported:t, data:{ ...s, backupAt:t } }) };
+}
+// { ok, s, exported, counts:{history, readings, charges} } or { ok:false, why }
+function readBackup(text){
+  const bad={ ok:false, why:"Not a Ladeplan backup." };
+  let b; try { b=JSON.parse(String(text).trim()); } catch(e){ return bad; }
+  if (!b || typeof b!=="object" || b.app!=="ladeplan" || !b.data || typeof b.data!=="object" || Array.isArray(b.data) || !Number.isFinite(b.version)) return bad;
+  if (!(b.version<=BACKUP_VERSION)) return { ok:false, why:"Made by a newer version of Ladeplan." };
+  const s=settingsFrom(JSON.stringify(b.data));
+  return { ok:true, s, exported:b.exported,
+    counts:{ history:s.history.length, readings:s.history.filter(e=>e.k==="reading").length, charges:s.charges.length } };
+}
+// The last-backup line in Settings, nudging from 30 days
+function backupNote(s, now){
+  if (s.backupAt==null) return "No backup yet.";
+  const d=new Date(s.backupAt), days=Math.round((startOfDay(now)-startOfDay(d))/864e5);
+  if (days>=30) return `Last backup ${days} days ago. Save one now?`;
+  return `Last backup ${days<=0 ? "today" : days===1 ? "yesterday" : `${d.getDate()} ${MON[d.getMonth()]}`}.`;
+}
+
 export {
   H, DEF, STORE, LIMITS, clone, getPath, setPath, clampSetting, migrateTariffs, settingsFrom,
   pad, dateKey, DOW, shortDay, monIdx, atTime, startOfDay, addDays, hhmm, round5, hm5, dayLabel,
   SEASON, consFor, isTariffWinter, tariff, priceParts, totalPrice, wpow, features, fitModel, parsePrices, demoData, setErrand, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor,
-  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare
+  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, BACKUP_VERSION, backupFile, readBackup, backupNote
 };
