@@ -1287,5 +1287,45 @@ test("consEstimate on the owner's stretches (km, points) lands near 37–39", ()
   assert.ok(e.n >= 15, e.n);
 });
 
+test("an active estimate sets each trip's energy; inactive leaves plans unchanged", () => {
+  const day = new Date(T0 + 6 * DAYMS), on = cS(SIX);
+  assert.ok(Math.abs(kwhFor(78, day, on) - 78 * consEstimate(on, day).kwh / 100) < 1e-9);
+  assert.ok(kwhFor(78, day, on) < 78 * 20 / 100);
+  assert.strictEqual(kwhFor(78, day, cS(SIX, { useEstCons: false })), 78 * 20 / 100);
+  assert.strictEqual(kwhFor(78, day, cS(SIX.slice(0, 3))), 78 * 20 / 100);   // 3 < 5
+  assert.strictEqual(kwhFor(78, day, cS([])), 78 * 20 / 100);
+});
+
+test("a trip costs the same points whatever capacity is assumed", () => {
+  // 20 stretches at 37.2 per 100 km; the season value (20 kWh/100 km) is 40 points at 50 kWh but 34.5 at 58 kWh,
+  // so only its 100 km of prior weight can still tell the two apart
+  const log = [...Array(20)].map((_, i) => st(i, 78, 80, 51)), day = new Date(T0 + 20 * DAYMS);
+  const pts = s => kwhFor(78, day, s) / capacity(s) * 100;
+  const a = pts(cS(log, { battery: 50 })), b = pts(cS(log, { battery: 58 }));
+  assert.ok(Math.abs(a - b) < 0.5, `${a} vs ${b}`);
+});
+
+test("the planner uses the learned consumption for the next commute", () => {
+  const iso = "2026-11-16T21:00", learned = s => { s.battery = 50; s.socLog = SIX; };
+  const { P, s } = run(iso, learned), base = run(iso, s => { learned(s); s.useEstCons = false; }).P;
+  const ev = P.events.find(e => e.check), ev0 = base.events.find(e => e.check);
+  assert.ok(Math.abs(ev0.need - 78 * 20 / 100) < 1e-9);
+  assert.ok(Math.abs(ev.need - 78 * consEstimate(s, new Date(ev.t)).rate * 50 / 1e4) < 1e-9, ev.need);
+  assert.ok(ev.need < ev0.need - 0.5, `${ev.need} vs ${ev0.need}`);   // 37.7 vs 40 points: 0.9 kWh less
+});
+
+test("settingsFrom keeps useEstCons true/false and resets anything else to null", () => {
+  assert.strictEqual(stored({ useEstCons: true }).useEstCons, true);
+  assert.strictEqual(stored({ useEstCons: false }).useEstCons, false);
+  assert.strictEqual(stored({ useEstCons: "x" }).useEstCons, null);
+  assert.strictEqual(stored({}).useEstCons, null);
+});
+
+test("history keeps the consumption used, rounded to 0.1", () => {
+  const s = { ...cS(SIX), soc: 80, socAt: T0 + 6 * DAYMS + 3600e3 }, h = recordHistory(s, new Date(T0 + 8 * DAYMS));
+  const d = h.history.find(e => e.k === "drive");
+  assert.ok(d && d.cons === Math.round(d.cons * 10) / 10 && d.cons < 20, d && d.cons);
+});
+
 console.log(failed ? `\n${failed} failed` : "\nall passed");
 process.exit(failed ? 1 : 0);

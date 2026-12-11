@@ -25,6 +25,7 @@ const DEF = {
   history: [], histAt: null,           // what happened (drives, charging, readings, level set), see recordHistory()
   charges: [],                         // logged charging sessions { at, from, to, kwh, estStart, preheat }, see capEstimate()
   useEstCap: null,                     // use the estimated capacity: null = once 3+ sessions with a read start, or true/false
+  useEstCons: null,                    // use the consumption learned from readings: null = once 5+ drives, or true/false
   chargeSkip: null,                    // end (ms) of the charge whose "Log this charge?" was skipped, see chargePrompt()
   commit: null                         // session choice: { kind: plan|manual|adhoc|none, until, windows, limit, at }
 };
@@ -90,6 +91,7 @@ function settingsFrom(raw){
   s.charges=Array.isArray(s.charges) ? s.charges.filter(e=>e && num(e.at) && pctOk(e.from) && pctOk(e.to) && num(e.kwh) && e.kwh>0 && e.kwh<=200)
     .map(e=>({ at:e.at, from:e.from, to:e.to, kwh:e.kwh, estStart:e.estStart===true, preheat:e.preheat===true })).sort((a,b)=>a.at-b.at).slice(-CHARGES_MAX) : [];
   if (typeof s.useEstCap!=="boolean") s.useEstCap=null;
+  if (typeof s.useEstCons!=="boolean") s.useEstCons=null;
   if (!num(s.chargeSkip)) s.chargeSkip=null;
   return s;
 }
@@ -116,7 +118,12 @@ function dayLabel(t, now){
 
 /* ---------- consumption ---------- */
 const SEASON = { s:"Summer", h:"Shoulder", w:"Winter" };
-const consFor = (day, s) => s.cons[s.seasons[new Date(day).getMonth()]];
+// kWh/100 km for a drive on `day`: the consumption learned from readings when it's in use (consEstimate()),
+// else the season value
+function consFor(day, s){
+  if (s.socLog && s.socLog.length){ const e=consEstimate(s, day); if (e.active) return e.kwh; }
+  return s.cons[s.seasons[new Date(day).getMonth()]];
+}
 
 /* ---------- battery capacity from logged charging ---------- */
 // The wallbox's kWh over the points the battery gained gives grid kWh per point, k = capacity / (100 × efficiency).
@@ -616,7 +623,7 @@ function deviates(e, s){
 const histSort = (h, t) => h.filter(e=>e.at>=t-HIST_DAYS*DAY).sort((a,b)=>a.at-b.at);
 function driveEntry(day, s){
   const {key, km, dep, back}=commuteOn(day, s);
-  return { k:"drive", at:back, dep, date:key, km, kwh:r2(kwhFor(km, day, s)), cons:consFor(day, s),
+  return { k:"drive", at:back, dep, date:key, km, kwh:r2(kwhFor(km, day, s)), cons:Math.round(consFor(day, s)*10)/10,
     src: s.overrides[key]!=null ? "override" : "schedule" };
 }
 // Add the drives and charging windows that have ended since s.histAt (on the first run: since the oldest stored
@@ -680,7 +687,7 @@ function explainReading(history, log, at, cause){
 function missedMs(s, t0, t1){ const r=s.readAt||0; return s.socAt>r ? Math.max(0, Math.min(t1, s.socAt)-Math.max(t0, r)) : 0; }
 function errandEntry(e, s){
   const day=new Date(e.at);
-  return { k:"drive", at:e.at, dep:null, date:dateKey(day), km:e.km, kwh:r2(kwhFor(e.km, day, s)), cons:consFor(day, s), src:"errand" };
+  return { k:"drive", at:e.at, dep:null, date:dateKey(day), km:e.km, kwh:r2(kwhFor(e.km, day, s)), cons:Math.round(consFor(day, s)*10)/10, src:"errand" };
 }
 // Set the km of the errand at `at` (a drive outside the commute; 0 km removes it). A past one goes into the history
 // now (recordHistory() adds a future one once it has happened). Errands older than the level and the last reading
