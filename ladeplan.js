@@ -25,6 +25,7 @@ const DEF = {
   history: [], histAt: null,           // what happened (drives, charging, readings, level set), see recordHistory()
   charges: [],                         // logged charging sessions { at, from, to, kwh, estStart, preheat }, see capEstimate()
   useEstCap: null,                     // use the estimated capacity: null = once 3+ sessions with a read start, or true/false
+  useEstCons: null,                    // use the consumption learned from readings: null = once 5+ drives, or true/false
   chargeSkip: null,                    // end (ms) of the charge whose "Log this charge?" was skipped, see chargePrompt()
   commit: null                         // session choice: { kind: plan|manual|adhoc|none, until, windows, limit, at }
 };
@@ -90,6 +91,7 @@ function settingsFrom(raw){
   s.charges=Array.isArray(s.charges) ? s.charges.filter(e=>e && num(e.at) && pctOk(e.from) && pctOk(e.to) && num(e.kwh) && e.kwh>0 && e.kwh<=200)
     .map(e=>({ at:e.at, from:e.from, to:e.to, kwh:e.kwh, estStart:e.estStart===true, preheat:e.preheat===true })).sort((a,b)=>a.at-b.at).slice(-CHARGES_MAX) : [];
   if (typeof s.useEstCap!=="boolean") s.useEstCap=null;
+  if (typeof s.useEstCons!=="boolean") s.useEstCons=null;
   if (!num(s.chargeSkip)) s.chargeSkip=null;
   return s;
 }
@@ -116,7 +118,12 @@ function dayLabel(t, now){
 
 /* ---------- consumption ---------- */
 const SEASON = { s:"Summer", h:"Shoulder", w:"Winter" };
-const consFor = (day, s) => s.cons[s.seasons[new Date(day).getMonth()]];
+// kWh/100 km for a drive on `day`: the consumption learned from readings when it's in use (consEstimate()),
+// else the season value
+function consFor(day, s){
+  if (s.socLog && s.socLog.length){ const e=consEstimate(s, day); if (e.active) return e.kwh; }
+  return s.cons[s.seasons[new Date(day).getMonth()]];
+}
 
 /* ---------- battery capacity from logged charging ---------- */
 // The wallbox's kWh over the points the battery gained gives grid kWh per point, k = capacity / (100 × efficiency).
@@ -156,6 +163,57 @@ function capacity(s){
   if (!s.charges || !s.charges.length) return s.battery;
   const e=capEstimate(s);
   return e.active ? e.B : s.battery;
+}
+/* ---------- consumption learned from readings ---------- */
+// Readings after drives (socLog) give battery points used over known km. Learning points per 100 km, not kWh, keeps
+// it apart from the capacity estimate: a trip then costs the points the car really used whatever capacity is assumed.
+// Usable stretch: a reading with no charging in between (assumed, chosen, or explained as charging), 10+ km, and
+// 15–60 points/100 km (junk such as a rising level or a reading taken before leaving falls outside). The last
+// CONS_N of them within CONS_DAYS of the newest; with 5+, any more than 40% from the median rate is left out.
+// Window and weights count back from `day` (or the newest stretch, if later), so without new readings the
+// learned rate fades towards the season value (weights halve every CONS_HALF days, the season value for `day` counts
+// as CONS_PRIOR_KM of driving) and lapses after CONS_DAYS.
+const CONS_MIN_KM = 10, CONS_LO = 15, CONS_HI = 60, CONS_N = 20, CONS_DAYS = 45, CONS_HALF = 14, CONS_OUT = 0.40, CONS_PRIOR_KM = 100, CONS_AUTO = 5;
+// Points used over a socLog entry: from the stored levels; for entries from before they were stored, from the
+// history readings at its start and end (the car's own %), else its kWh at the current capacity (which may differ
+// from the capacity it was logged at). null without a reading.
+function stretchPts(e, s){
+  if (e.actKwh==null) return null;
+  if (Number.isFinite(e.fromPct) && Number.isFinite(e.readPct)) return r2(e.fromPct-e.readPct);
+  const pctAt=t=>(s.history || []).find(h=>h.k==="reading" && h.at===t)?.pct;
+  const a=pctAt(e.from), b=pctAt(e.at);
+  return Number.isFinite(a) && Number.isFinite(b) ? r2(a-b) : r2(e.actKwh/capacity(s)*100);
+}
+// Why a socLog entry with a reading can't teach consumption, or null if it can
+function stretchWhy(e, s){
+  if (!(Number.isFinite(e.chargedKwh) && e.chargedKwh<=0.05) || e.cause==="charging") return "charging";
+  if (!(e.km>=CONS_MIN_KM)) return "under 10 km";
+  const rate=stretchPts(e, s)/e.km*100;
+  return rate>=CONS_LO && rate<=CONS_HI ? null : "implausible";
+}
+// { rate, prior, pm, n, active, kwh, rows }: points/100 km blended with the season value for `day` (Date or ms),
+// its ± (points/100 km), stretches used, whether trips use it (s.useEstCons: null = once CONS_AUTO), kWh/100 km at
+// the capacity, and one row per reading { at, km, pts, rate, leg, why }.
+function consEstimate(s, day){
+  const B=capacity(s), prior=s.cons[s.seasons[new Date(day).getMonth()]]/B*100;
+  const rows=(s.socLog || []).filter(e=>e.actKwh!=null).map(e=>{ const pts=stretchPts(e, s);
+    return { at:e.at, km:e.km, pts, rate:e.km>0 ? pts/e.km*100 : null, leg:e.leg, why:stretchWhy(e, s) }; });
+  const valid=rows.filter(r=>!r.why), ref=Math.max(new Date(day).getTime(), valid.length ? valid[valid.length-1].at : 0);
+  for (const [i,r] of valid.entries()) if (i<valid.length-CONS_N || r.at<ref-CONS_DAYS*DAY) r.why="older";
+  let used=valid.filter(r=>!r.why);
+  if (used.length>=5){
+    const rs=used.map(r=>r.rate).sort((a,b)=>a-b), m=rs.length/2, med=rs.length%2 ? rs[Math.floor(m)] : (rs[m-1]+rs[m])/2;
+    for (const r of used) if (Math.abs(r.rate/med-1)>CONS_OUT) r.why="outlier";
+    used=used.filter(r=>!r.why);
+  }
+  const n=used.length, active=n>0 && (s.useEstCons===true || (s.useEstCons==null && n>=CONS_AUTO));
+  if (!n) return { rate:prior, prior, pm:0, n:0, active:false, kwh:prior*B/100, rows };
+  const w=r=>0.5**((ref-r.at)/DAY/CONS_HALF), D=used.reduce((a,r)=>a+w(r)*r.km, 0)+CONS_PRIOR_KM;
+  const rate=(used.reduce((a,r)=>a+w(r)*r.pts, 0)+prior*CONS_PRIOR_KM/100)/D*100;
+  // ±1 point per stretch from the display's rounding, plus the spread between stretches (n ≥ 2)
+  const round=Math.sqrt(used.reduce((a,r)=>a+w(r)**2, 0))/D*100;
+  const spread=n<2 ? 0 : Math.sqrt(used.reduce((a,r)=>a+(w(r)*(r.pts-rate*r.km/100))**2, 0)*n/(n-1))/D*100;
+  return { rate, prior, pm:Math.sqrt(round*round+spread*spread), n, active, kwh:rate*B/100, rows };
 }
 // Add a logged charging session (at: when it ended), or replace the one at the same time; at most CHARGES_MAX
 function logCharge(charges, e){
@@ -511,28 +569,40 @@ function rollLevel(s, now){
   return e ? { soc:Math.round(e.kwh/capacity(s)*1e4)/100, socAt:now.getTime() } : null;
 }
 const r2 = v => Math.round(v*100)/100;
-// Log a reading after a drive (actualPct null = the estimate was accepted). A change within 10 minutes of the
+// Log a reading after a drive (actualPct null = the estimate was accepted). Entries also keep the levels in points
+// (fromPct, readPct) for consEstimate() and the temperature during the drives (temp, driveTemp(), or null). A change within 10 minutes of the
 // last reading with no drive ended since is a nudge of the slider: it corrects that reading instead of adding one.
-function logReading(log, est, actualPct, s, now){
+function logReading(log, est, actualPct, s, now, temp=null){
   const t=now.getTime(), last=log[log.length-1];
   const act=start=>actualPct==null ? null : r2(start-capacity(s)*actualPct/100);
   if (last && t-last.at<10*60e3 && !drivesDone(s, last.at, t).length)
-    return [...log.slice(0,-1), {...last, at:t, actKwh:act(last.startKwh)}];
+    return [...log.slice(0,-1), {...last, at:t, actKwh:act(last.startKwh), readPct:actualPct}];
   if (!est) return log;
   const legs=est.trips.map(x=>x.leg), leg=legs.every(l=>l==="day") ? "day" : legs.length===1 ? legs[0] : "mixed";
   // date: the commute day a km correction applies to (an errand has no commute km to correct)
   const commute=est.trips.filter(x=>x.leg!=="errand"), date=commute.length ? commute[commute.length-1].key : null;
   const entry={ at:t, from:est.from, date, leg, km:r2(est.km), predKwh:r2(est.usedKwh),
-    chargedKwh:r2(est.chargedKwh), chosenKwh:r2(est.chosenKwh), startKwh:r2(est.startKwh), actKwh:act(est.startKwh) };
+    chargedKwh:r2(est.chargedKwh), chosenKwh:r2(est.chosenKwh), startKwh:r2(est.startKwh), actKwh:act(est.startKwh),
+    fromPct:r2(est.fromPct), readPct:actualPct, temp };
   return [...log, entry].slice(-LOG_MAX);
 }
-// Whether a log entry can teach consumption: a reading, not explained by charging (cause, see explainReading()),
-// and a plausible consumption (8–35 kWh/100 km), so a missed or unknown charge doesn't count as driving.
-function usableReading(e){
-  if (e.actKwh==null || e.cause==="charging" || !(e.km>0)) return false;
-  const c=e.actKwh/e.km*100;
-  return c>=8 && c<=35;
+// Mean temperature (°C, weather map entries' tdk, keyed by UTC hour) over the hours driven between from and to:
+// departure for the drive to work, return for the drive home, both for a whole day, the hour of an errand.
+// null if none of those hours has weather. Stored with readings for a later temperature model of consumption.
+function driveTemp(s, from, to, weather){
+  const hrs=[];
+  for (const l of drivesDone(s, from, to)){
+    if (l.leg==="errand"){ hrs.push(l.back); continue; }
+    const {dep, back}=commuteOn(new Date(l.key+"T00:00"), s);
+    if (l.leg!=="back") hrs.push(dep);
+    if (l.leg!=="out") hrs.push(back);
+  }
+  const ts=hrs.map(t=>weather.get(Math.floor(t/H)*H)).filter(w=>w && Number.isFinite(w.tdk)).map(w=>w.tdk);
+  return ts.length ? Math.round(ts.reduce((a,v)=>a+v, 0)/ts.length*10)/10 : null;
 }
+// Whether a log entry can teach consumption (see consEstimate()): a reading with no charging in between, 10+ km,
+// and 15–60 points/100 km, so a missed or unknown charge doesn't count as driving.
+function usableReading(e, s){ return e.actKwh!=null && !stretchWhy(e, s); }
 // After a km correction: recount the last reading's km and predicted energy (the overrides now apply).
 function relogKm(log, s){
   const last=log[log.length-1]; if (!last) return log;
@@ -558,7 +628,7 @@ function deviates(e, s){
 const histSort = (h, t) => h.filter(e=>e.at>=t-HIST_DAYS*DAY).sort((a,b)=>a.at-b.at);
 function driveEntry(day, s){
   const {key, km, dep, back}=commuteOn(day, s);
-  return { k:"drive", at:back, dep, date:key, km, kwh:r2(kwhFor(km, day, s)), cons:consFor(day, s),
+  return { k:"drive", at:back, dep, date:key, km, kwh:r2(kwhFor(km, day, s)), cons:Math.round(consFor(day, s)*10)/10,
     src: s.overrides[key]!=null ? "override" : "schedule" };
 }
 // Add the drives and charging windows that have ended since s.histAt (on the first run: since the oldest stored
@@ -622,7 +692,7 @@ function explainReading(history, log, at, cause){
 function missedMs(s, t0, t1){ const r=s.readAt||0; return s.socAt>r ? Math.max(0, Math.min(t1, s.socAt)-Math.max(t0, r)) : 0; }
 function errandEntry(e, s){
   const day=new Date(e.at);
-  return { k:"drive", at:e.at, dep:null, date:dateKey(day), km:e.km, kwh:r2(kwhFor(e.km, day, s)), cons:consFor(day, s), src:"errand" };
+  return { k:"drive", at:e.at, dep:null, date:dateKey(day), km:e.km, kwh:r2(kwhFor(e.km, day, s)), cons:Math.round(consFor(day, s)*10)/10, src:"errand" };
 }
 // Set the km of the errand at `at` (a drive outside the commute; 0 km removes it). A past one goes into the history
 // now (recordHistory() adds a future one once it has happened). Errands older than the level and the last reading
@@ -655,6 +725,18 @@ function addErrand(s, km, at, now){
   let r={ errands:s.errands, history:s.history, soc:s.soc };
   for (const e of old) r=setErrand({ ...s, ...r }, e.at, 0, now);
   return setErrand({ ...s, ...r }, at-1, km, now);
+}
+// An extra drive told with a low reading (addErrand()), counted in that reading's km and predicted energy too, if
+// that reading was logged (the last socLog entry, at `at`). setErrand() drops errands older than the level, so the
+// recount uses the errands as they were (and those already in the history), with the told one in place of any told
+// in the 10 minutes before.
+function tellErrand(s, km, at, now){
+  const r=addErrand(s, km, at, now), last=s.socLog[s.socLog.length-1];
+  if (!last || last.at!==at) return { ...r, socLog:s.socLog };
+  const told=e=>e.at<at && e.at>at-10*60e3;
+  const known=[...s.errands, ...s.history.filter(h=>h.k==="drive" && h.src==="errand" && !s.errands.some(e=>e.at===h.at)).map(h=>({ at:h.at, km:h.km }))];
+  const errands=[...known.filter(e=>!told(e)), ...(km>0 ? [{ at:at-1, km }] : [])];
+  return { ...r, socLog:relogKm(s.socLog, { ...s, ...r, errands }) };
 }
 // After a km correction for a day: its drive entry (if recorded) takes the new distance.
 function correctDrive(history, key, s){
@@ -920,5 +1002,5 @@ export {
   H, DEF, STORE, LIMITS, clone, getPath, setPath, clampSetting, migrateTariffs, settingsFrom,
   pad, dateKey, DOW, shortDay, monIdx, atTime, startOfDay, addDays, hhmm, round5, hm5, dayLabel,
   SEASON, consFor, isTariffWinter, tariff, priceParts, totalPrice, wpow, features, fitModel, parsePrices, demoData, setErrand, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor,
-  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, errandsOn, errandTime
+  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime
 };
