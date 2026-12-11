@@ -2,7 +2,7 @@
 // Usage: TZ=Europe/Copenhagen node tests/plan.test.js
 import fs from "node:fs";
 import assert from "node:assert";
-import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart } from "../ladeplan.js";
+import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp } from "../ladeplan.js";
 
 if (process.env.TZ !== "Europe/Copenhagen") {
   console.error("Run with TZ=Europe/Copenhagen (the app assumes device time = Danish time).");
@@ -635,6 +635,41 @@ test("readings: nudges within 10 minutes edit the last entry", () => {
   const est2 = socEstimate(s2, new Date("2026-10-20T18:00"));
   log = logReading(log, est2, 30, s2, new Date("2026-10-20T18:00"));
   assert.strictEqual(log.length, 2);
+});
+
+/* ---------- consumption log in points ---------- */
+test("readings store the levels in points and the temperature", () => {
+  const s = soc("2026-10-19T06:00"); s.readAt = s.socAt; s.readSoc = 80;
+  const now = new Date("2026-10-19T18:00");
+  const log = logReading([], readingEst(s, now), 52, s, now, 4.3);
+  assert.strictEqual(log[0].fromPct, 80);
+  assert.strictEqual(log[0].readPct, 52);
+  assert.strictEqual(log[0].temp, 4.3);
+  assert.strictEqual(logReading([], readingEst(s, now), null, s, now)[0].readPct, null);   // estimate accepted
+  assert.strictEqual(logReading([], readingEst(s, now), 52, s, now)[0].temp, null);
+});
+
+test("a reading corrected within 10 minutes updates readPct", () => {
+  const s = soc("2026-10-19T06:00"); s.readAt = s.socAt; s.readSoc = 80;
+  const now = new Date("2026-10-19T18:00"), later = new Date("2026-10-19T18:05");
+  const log = logReading([], readingEst(s, now), 52, s, now, 4.3);
+  const again = logReading(log, readingEst(s, later), 50, s, later);
+  assert.strictEqual(again.length, 1);
+  assert.strictEqual(again[0].readPct, 50);
+  assert.strictEqual(again[0].temp, 4.3);
+});
+
+test("driveTemp averages the hours driven, null without weather", () => {
+  const s = soc("2026-10-19T06:00"), hour = t => Math.floor(t / 3600e3) * 3600e3;
+  const { dep, back } = commuteOn(new Date("2026-10-19T12:00"), s);
+  const weather = new Map([[hour(dep), { tdk: 2 }], [hour(back), { tdk: 6 }], [hour(dep) + 3600e3, { tdk: 20 }]]);
+  const from = ms("2026-10-19T06:00"), to = ms("2026-10-19T18:00");
+  assert.strictEqual(driveTemp(s, from, to, weather), 4);
+  assert.strictEqual(driveTemp(s, from, ms("2026-10-19T12:00"), weather), 2);   // only the drive to work so far
+  assert.strictEqual(driveTemp(s, from, to, new Map()), null);
+  s.errands = [{ at: ms("2026-10-19T20:10"), km: 10 }];
+  weather.set(hour(ms("2026-10-19T20:10")), { tdk: 1 });
+  assert.strictEqual(driveTemp(s, from, ms("2026-10-19T21:00"), weather), 3);   // (2 + 6 + 1) / 3
 });
 
 test("deviation needs 5 points and 25% off; km correction recounts", () => {

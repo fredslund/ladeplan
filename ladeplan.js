@@ -511,20 +511,36 @@ function rollLevel(s, now){
   return e ? { soc:Math.round(e.kwh/capacity(s)*1e4)/100, socAt:now.getTime() } : null;
 }
 const r2 = v => Math.round(v*100)/100;
-// Log a reading after a drive (actualPct null = the estimate was accepted). A change within 10 minutes of the
+// Log a reading after a drive (actualPct null = the estimate was accepted). Entries also keep the levels in points
+// (fromPct, readPct) for consEstimate() and the temperature during the drives (temp, driveTemp(), or null). A change within 10 minutes of the
 // last reading with no drive ended since is a nudge of the slider: it corrects that reading instead of adding one.
-function logReading(log, est, actualPct, s, now){
+function logReading(log, est, actualPct, s, now, temp=null){
   const t=now.getTime(), last=log[log.length-1];
   const act=start=>actualPct==null ? null : r2(start-capacity(s)*actualPct/100);
   if (last && t-last.at<10*60e3 && !drivesDone(s, last.at, t).length)
-    return [...log.slice(0,-1), {...last, at:t, actKwh:act(last.startKwh)}];
+    return [...log.slice(0,-1), {...last, at:t, actKwh:act(last.startKwh), readPct:actualPct}];
   if (!est) return log;
   const legs=est.trips.map(x=>x.leg), leg=legs.every(l=>l==="day") ? "day" : legs.length===1 ? legs[0] : "mixed";
   // date: the commute day a km correction applies to (an errand has no commute km to correct)
   const commute=est.trips.filter(x=>x.leg!=="errand"), date=commute.length ? commute[commute.length-1].key : null;
   const entry={ at:t, from:est.from, date, leg, km:r2(est.km), predKwh:r2(est.usedKwh),
-    chargedKwh:r2(est.chargedKwh), chosenKwh:r2(est.chosenKwh), startKwh:r2(est.startKwh), actKwh:act(est.startKwh) };
+    chargedKwh:r2(est.chargedKwh), chosenKwh:r2(est.chosenKwh), startKwh:r2(est.startKwh), actKwh:act(est.startKwh),
+    fromPct:r2(est.fromPct), readPct:actualPct, temp };
   return [...log, entry].slice(-LOG_MAX);
+}
+// Mean temperature (°C, weather map entries' tdk, keyed by UTC hour) over the hours driven between from and to:
+// departure for the drive to work, return for the drive home, both for a whole day, the hour of an errand.
+// null if none of those hours has weather. Stored with readings for a later temperature model of consumption.
+function driveTemp(s, from, to, weather){
+  const hrs=[];
+  for (const l of drivesDone(s, from, to)){
+    if (l.leg==="errand"){ hrs.push(l.back); continue; }
+    const {dep, back}=commuteOn(new Date(l.key+"T00:00"), s);
+    if (l.leg!=="back") hrs.push(dep);
+    if (l.leg!=="out") hrs.push(back);
+  }
+  const ts=hrs.map(t=>weather.get(Math.floor(t/H)*H)).filter(w=>w && Number.isFinite(w.tdk)).map(w=>w.tdk);
+  return ts.length ? Math.round(ts.reduce((a,v)=>a+v, 0)/ts.length*10)/10 : null;
 }
 // Whether a log entry can teach consumption: a reading, not explained by charging (cause, see explainReading()),
 // and a plausible consumption (8–35 kWh/100 km), so a missed or unknown charge doesn't count as driving.
@@ -910,5 +926,5 @@ export {
   H, DEF, STORE, LIMITS, clone, getPath, setPath, clampSetting, migrateTariffs, settingsFrom,
   pad, dateKey, DOW, shortDay, monIdx, atTime, startOfDay, addDays, hhmm, round5, hm5, dayLabel,
   SEASON, consFor, isTariffWinter, tariff, priceParts, totalPrice, wpow, features, fitModel, parsePrices, demoData, setErrand, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor,
-  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs
+  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp
 };

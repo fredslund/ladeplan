@@ -343,7 +343,7 @@ import {
   H, STORE, LIMITS, getPath, setPath, clampSetting, pad, dateKey, DOW, shortDay,
   startOfDay, addDays, atTime, hhmm, hm5, dayLabel, SEASON, isTariffWinter, wpow, parsePrices, demoData,
   buildHours, plan, cheapLimit, fmtKr, pct, decide, settingsFrom, kmOn, patternKm, commitFrom, addCharge, notePlanned, logReading, relogKm, levelEst, readingEst, rollLevel, readingQuestion, explainReading, addErrand, setErrand,
-  recordHistory, addReading, addLevel, correctDrive, historyCsv, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart
+  recordHistory, addReading, addLevel, correctDrive, historyCsv, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp
 } from "./ladeplan.js";
 
 /* ---------- storage ---------- */
@@ -371,16 +371,18 @@ async function fetchWeather(){
   const r=await fetch(url); if(!r.ok) throw new Error("Open-Meteo answered "+r.status);
   let j=await r.json(); if(!Array.isArray(j)) j=[j];
   const m=new Map(), k=j.length;
-  j.forEach(loc=>{
+  j.forEach((loc,li)=>{
     const hr=loc.hourly;
     hr.time.forEach((ts,i)=>{
-      const t=ts*1000, w=m.get(t)||{wind:0,solar:0,temp:0,n:0};
+      const t=ts*1000, w=m.get(t)||{wind:0,solar:0,temp:0,n:0,tdk:0,nDk:0};
       const ws=hr.wind_speed_100m[i], sr=hr.shortwave_radiation[i], tp=hr.temperature_2m[i];
       if (ws==null||sr==null||tp==null) return;
-      w.wind+=wpow(ws); w.solar+=sr/1000; w.temp+=tp/10; w.n++; m.set(t,w);
+      w.wind+=wpow(ws); w.solar+=sr/1000; w.temp+=tp/10; w.n++;
+      if (li<2){ w.tdk+=tp; w.nDk++; }   // DK west coast and Thy: the temperature stored with readings (driveTemp())
+      m.set(t,w);
     });
   });
-  for (const [t,w] of m){ if (w.n<k){ m.delete(t); continue; } w.wind/=w.n; w.solar/=w.n; w.temp/=w.n; }
+  for (const [t,w] of m){ if (w.n<k){ m.delete(t); continue; } w.wind/=w.n; w.solar/=w.n; w.temp/=w.n; w.tdk=w.nDk ? w.tdk/w.nDk : null; }
   return m;
 }
 
@@ -418,7 +420,8 @@ function takeReading(v){
   const now=new Date(), t=now.getTime();
   // Charging since the last reading (or level), for the "didn't run fully" answer
   const sinceRead=levelEst(S.readAt ? {...S, soc:S.readSoc, socAt:S.readAt} : S, now);
-  S.socLog=logReading(S.socLog, readingEst(S, now), v, S, now);
+  const est=readingEst(S, now);
+  S.socLog=logReading(S.socLog, est, v, S, now, est && DATA ? driveTemp(S, est.from, t, DATA.weather) : null);
   S.history=addReading(S.history, levelEst(S, now), v, capacity(S), now, sinceRead ? sinceRead.chargedKwh : 0);
   const last=S.socLog[S.socLog.length-1], logged=last && last.at===t ? last : null;
   const reading=S.history.findLast(e=>e.k==="reading"), dir=readingQuestion(reading, logged, S);
