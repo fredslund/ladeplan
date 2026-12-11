@@ -938,7 +938,8 @@ function renderCons(){
   document.getElementById("consUseRow").hidden=!e.n; document.getElementById("consUse").checked=e.active;
   note.textContent=!e.n ? "Readings after drives teach the app your real consumption."
     : `Learned: ${consText(e)} (≈ ${e.kwh.toFixed(1)} kWh/100 km at ${Math.round(capacity(S))} kWh), ${Math.round(e.rate*2*S.kmOneWay/100)}% per commute day, from ${e.n} drive${e.n>1?"s":""}. `
-      + (e.active ? "In use." : S.useEstCons===false ? "Not in use." : "Used once 5 drives are learned.");
+      + (e.active ? "In use." : S.useEstCons===false ? "Not in use." : "Used once 5 drives are learned.")
+      + (e.nOut && e.nBack ? ` Drive to work: ${Math.round(e.f*100)}% of a commute day (${e.nOut} + ${e.nBack} drives).` : "");
   const k=S.seasons[new Date().getMonth()];
   document.getElementById("consNow").textContent=`Now: ${SEASON[k].toLowerCase()}, ${S.cons[k]} kWh/100 km${e.active ? "; trips use the learned value below" : ""}.`;
 }
