@@ -1323,9 +1323,12 @@ test("consEstimate on the owner's stretches (km, points) lands near 37–39", ()
   // readings taken as "at work" before leaving) must be left out
   const R = [[16, -1], [39, 15.57], [46, 17], [39, 30], [39, 15], [25, 9], [3, 2], [39, 17.55], [44, 14], [44, 18], [39, 15], [39, 11], [59, 18],
     [16, 21], [78, 25], [47.5, 13], [54, 24], [39, 16], [78, 30], [55, 27], [30, 28], [50, 15], [50, 27], [39, 12], [39, 20], [39, 0], [17, 9], [101, 42], [78, 29], [78, 26]];
-  const e = consEstimate(cS(R.map(([km, p], i) => st(i * 1.75, km, 80, 80 - p)), { battery: 48.2 }), new Date(T0 + 52 * DAYMS));
-  assert.ok(e.rate > 36 && e.rate < 40, e.rate);
+  const LEGS = ["errand", "back", "back", "back", "back", "errand", "errand", "back", "out", "back", "back", "out", "mixed", "errand", "day",
+    "out", "mixed", "back", "day", "back", "back", "out", "back", "out", "back", "back", "errand", "day", "day", "day"];
+  const e = consEstimate(cS(R.map(([km, p], i) => st(i * 1.75, km, 80, 80 - p, { leg: LEGS[i] })), { battery: 48.2 }), new Date(T0 + 52 * DAYMS));
+  assert.ok(e.rate > 36 && e.rate < 40, e.rate);   // 39.1: only 2 plain to-work readings, so f ≈ 0.47 corrects little yet
   assert.ok(e.n >= 15, e.n);
+  assert.ok(e.f > 0.42 && e.f < 0.48, e.f);
 });
 
 test("an active estimate sets each trip's energy; inactive leaves plans unchanged", () => {
@@ -1410,6 +1413,43 @@ test("a learned rate fades towards the season value and lapses after 45 days wit
   assert.ok(soon.rate < later.rate && later.rate < 40, `${soon.rate} ${later.rate}`);
   assert.ok(!gone.active && gone.n === 0);
   assert.strictEqual(kwhFor(78, at(51), cS(SIX)), 78 * 20 / 100);
+});
+
+/* ---------- out/back split ---------- */
+const OUT = i => st(i, 39, 80, 80 - 11.7, { leg: "out" });    // 30 points/100 km
+const BACK = i => st(i, 39, 80, 80 - 16.4, { leg: "back" });  // 42 points/100 km
+
+test("split: learned from plain to-work and home stretches, starting from half", () => {
+  const e = consEstimate(cS([0, 1, 2, 3, 4].map(OUT).concat([5, 6, 7, 8, 9].map(BACK))), new Date(T0 + 9 * DAYMS));
+  assert.deepStrictEqual([e.nOut, e.nBack], [5, 5]);
+  assert.ok(e.f > 0.42 && e.f < 0.47, e.f);     // pulled from 30/72 = 0.417 towards 0.5 by the prior
+  assert.strictEqual(consEstimate(cS([0, 1, 2].map(i => st(i, 78, 80, 51))), new Date(T0)).f, 0.5);
+  assert.strictEqual(consEstimate(cS([]), new Date(T0)).f, 0.5);
+});
+
+test("split: override days and another one-way distance don't count", () => {
+  const log = [st(0, 44, 80, 66, { leg: "out" }), st(1, 50, 80, 60, { leg: "back" }), OUT(2), BACK(3)];
+  const e = consEstimate(cS(log), new Date(T0 + 3 * DAYMS));
+  assert.deepStrictEqual([e.nOut, e.nBack], [1, 1]);
+  const moved = consEstimate(cS(log, { kmOneWay: 40 }), new Date(T0 + 3 * DAYMS));
+  assert.deepStrictEqual([moved.nOut, moved.nBack, moved.f], [0, 0, 0.5]);
+});
+
+test("split: clamped to 30–70%", () => {
+  const lo = i => st(i, 39, 80, 80 - 6.24, { leg: "out" }), hi = i => st(i, 39, 80, 80 - 22.62, { leg: "back" });   // 16 vs 58
+  const e = consEstimate(cS([...Array(10)].map((_, i) => lo(i)).concat([...Array(10)].map((_, i) => hi(10 + i)))), new Date(T0 + 19 * DAYMS));
+  assert.strictEqual(e.f, 0.3);
+});
+
+test("split: to-work and home stretches count as whole-day equivalents in the rate", () => {
+  // 2 to work, 6 home (read more often at home): raw ratio 39.0, converted ≈ 37
+  const log = [OUT(0), OUT(1), ...[2, 3, 4, 5, 6, 7].map(BACK)];
+  const e = consEstimate(cS(log), new Date(T0 + 7 * DAYMS));
+  assert.ok(e.rate > 37 && e.rate < 38.6, e.rate);
+  const r = e.rows[0];
+  assert.ok(Math.abs(r.dayRate - r.rate * 0.5 / e.f) < 1e-9);
+  const mixed = consEstimate(cS([...log, st(8, 59, 80, 62, { leg: "mixed" }), st(9, 20, 80, 72, { leg: "errand" })]), new Date(T0 + 9 * DAYMS));
+  assert.deepStrictEqual(mixed.rows.slice(8).map(r => r.dayRate === r.rate), [true, true]);
 });
 
 console.log(failed ? `\n${failed} failed` : "\nall passed");

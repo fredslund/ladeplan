@@ -173,6 +173,13 @@ function capacity(s){
 // Window and weights count back from `day` (or the newest stretch, if later), so without new readings the
 // learned rate fades towards the season value (weights halve every CONS_HALF days, the season value for `day` counts
 // as CONS_PRIOR_KM of driving) and lapses after CONS_DAYS.
+// The drive to work and the drive home differ (route, a cold start): f, the share of a commute day's points spent on
+// the way to work, is learned from plain days' "out" and "back" stretches (leg km = the one-way distance; an
+// override day often has its extra km on one side). Each side is a ratio estimator starting from SPLIT_PRIOR
+// stretches of the one-way km at the season value, so f starts at 0.5; clamped to SPLIT_MIN..SPLIT_MAX. "out" and
+// "back" stretches then count as whole-day equivalents (× 0.5/f, × 0.5/(1−f)), so reading more often at one end
+// doesn't bias the rate.
+const SPLIT_PRIOR = 2, SPLIT_MIN = 0.3, SPLIT_MAX = 0.7;
 const CONS_MIN_KM = 10, CONS_LO = 15, CONS_HI = 60, CONS_N = 20, CONS_DAYS = 45, CONS_HALF = 14, CONS_OUT = 0.40, CONS_PRIOR_KM = 100, CONS_AUTO = 5;
 // Points used over a socLog entry: from the stored levels; for entries from before they were stored, from the
 // history readings at its start and end (the car's own %), else its kWh at the current capacity (which may differ
@@ -191,9 +198,10 @@ function stretchWhy(e, s){
   const rate=stretchPts(e, s)/e.km*100;
   return rate>=CONS_LO && rate<=CONS_HI ? null : "implausible";
 }
-// { rate, prior, pm, n, active, kwh, rows }: points/100 km blended with the season value for `day` (Date or ms),
-// its ± (points/100 km), stretches used, whether trips use it (s.useEstCons: null = once CONS_AUTO), kWh/100 km at
-// the capacity, and one row per reading { at, km, pts, rate, leg, why }.
+// { rate, prior, pm, n, active, kwh, f, nOut, nBack, rows }: points/100 km blended with the season value for `day`
+// (Date or ms), its ± (points/100 km), stretches used, whether trips use it (s.useEstCons: null = once CONS_AUTO),
+// kWh/100 km at the capacity, the out/back split and the plain stretches it's learned from each way, and one row per
+// reading { at, km, pts, rate, dayRate, leg, why } (dayRate: as a whole-day equivalent).
 function consEstimate(s, day){
   const B=capacity(s), prior=s.cons[s.seasons[new Date(day).getMonth()]]/B*100;
   const rows=(s.socLog || []).filter(e=>e.actKwh!=null).map(e=>{ const pts=stretchPts(e, s);
@@ -201,19 +209,30 @@ function consEstimate(s, day){
   const valid=rows.filter(r=>!r.why), ref=Math.max(new Date(day).getTime(), valid.length ? valid[valid.length-1].at : 0);
   for (const [i,r] of valid.entries()) if (i<valid.length-CONS_N || r.at<ref-CONS_DAYS*DAY) r.why="older";
   let used=valid.filter(r=>!r.why);
+  const w=r=>0.5**((ref-r.at)/DAY/CONS_HALF);
+  // The out/back split from plain days, then each stretch's points as a whole-day equivalent
+  const plain=leg=>used.filter(r=>r.leg===leg && Math.abs(r.km-s.kmOneWay)<0.5), pk=SPLIT_PRIOR*s.kmOneWay;
+  const side=rs=>(rs.reduce((a,r)=>a+w(r)*r.pts, 0)+prior*pk/100)/(rs.reduce((a,r)=>a+w(r)*r.km, 0)+pk);
+  const outs=plain("out"), backs=plain("back");
+  const f=outs.length+backs.length ? Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, side(outs)/(side(outs)+side(backs)))) : 0.5;
+  for (const r of rows){
+    const k=r.leg==="out" ? 0.5/f : r.leg==="back" ? 0.5/(1-f) : 1;
+    r.dayPts=r.pts==null ? null : r.pts*k; r.dayRate=r.rate==null ? null : r.rate*k;
+  }
   if (used.length>=5){
-    const rs=used.map(r=>r.rate).sort((a,b)=>a-b), m=rs.length/2, med=rs.length%2 ? rs[Math.floor(m)] : (rs[m-1]+rs[m])/2;
-    for (const r of used) if (Math.abs(r.rate/med-1)>CONS_OUT) r.why="outlier";
+    const rs=used.map(r=>r.dayRate).sort((a,b)=>a-b), m=rs.length/2, med=rs.length%2 ? rs[Math.floor(m)] : (rs[m-1]+rs[m])/2;
+    for (const r of used) if (Math.abs(r.dayRate/med-1)>CONS_OUT) r.why="outlier";
     used=used.filter(r=>!r.why);
   }
   const n=used.length, active=n>0 && (s.useEstCons===true || (s.useEstCons==null && n>=CONS_AUTO));
-  if (!n) return { rate:prior, prior, pm:0, n:0, active:false, kwh:prior*B/100, rows };
-  const w=r=>0.5**((ref-r.at)/DAY/CONS_HALF), D=used.reduce((a,r)=>a+w(r)*r.km, 0)+CONS_PRIOR_KM;
-  const rate=(used.reduce((a,r)=>a+w(r)*r.pts, 0)+prior*CONS_PRIOR_KM/100)/D*100;
+  const split={ f, nOut:outs.length, nBack:backs.length };
+  if (!n) return { rate:prior, prior, pm:0, n:0, active:false, kwh:prior*B/100, ...split, rows };
+  const D=used.reduce((a,r)=>a+w(r)*r.km, 0)+CONS_PRIOR_KM;
+  const rate=(used.reduce((a,r)=>a+w(r)*r.dayPts, 0)+prior*CONS_PRIOR_KM/100)/D*100;
   // ±1 point per stretch from the display's rounding, plus the spread between stretches (n ≥ 2)
   const round=Math.sqrt(used.reduce((a,r)=>a+w(r)**2, 0))/D*100;
-  const spread=n<2 ? 0 : Math.sqrt(used.reduce((a,r)=>a+(w(r)*(r.pts-rate*r.km/100))**2, 0)*n/(n-1))/D*100;
-  return { rate, prior, pm:Math.sqrt(round*round+spread*spread), n, active, kwh:rate*B/100, rows };
+  const spread=n<2 ? 0 : Math.sqrt(used.reduce((a,r)=>a+(w(r)*(r.dayPts-rate*r.km/100))**2, 0)*n/(n-1))/D*100;
+  return { rate, prior, pm:Math.sqrt(round*round+spread*spread), n, active, kwh:rate*B/100, ...split, rows };
 }
 // Add a logged charging session (at: when it ended), or replace the one at the same time; at most CHARGES_MAX
 function logCharge(charges, e){
