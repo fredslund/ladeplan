@@ -125,6 +125,13 @@ function consFor(day, s){
   return s.cons[s.seasons[new Date(day).getMonth()]];
 }
 
+// Share of a commute day's energy on the way to work for a drive on `day`: the learned split while the learned
+// consumption is in use (consEstimate()), else half
+function outShare(day, s){
+  if (!s.socLog || !s.socLog.length) return 0.5;
+  const e=consEstimate(s, day);
+  return e.active ? e.f : 0.5;
+}
 /* ---------- battery capacity from logged charging ---------- */
 // The wallbox's kWh over the points the battery gained gives grid kWh per point, k = capacity / (100 × efficiency).
 // Capacity and efficiency can't be told apart from it, so the efficiency setting stays and capacity = 100 × k × eff.
@@ -385,7 +392,7 @@ function drivesFor(s, now, horizonEnd){
     const day=addDays(startOfDay(now),i), {key, km, dep, back}=commuteOn(day, s);
     if (km<=0 || dep>=horizonEnd) continue;
     if (dep>now.getTime()) ev.push({t:dep, back, km, need:kwhFor(km,day,s), key, check:true});
-    else if (back>now.getTime()) ev.push({t:back, back, km:km/2, need:kwhFor(km,day,s)/2, key, check:false, returning:true});
+    else if (back>now.getTime()) ev.push({t:back, back, km:km/2, need:kwhFor(km,day,s)*(1-outShare(day, s)), key, check:false, returning:true});
   }
   // Errands later today or on a later day: a drive at that moment that must also keep the reserve. Only the hour it
   // starts in counts as away (back just after t), which also keeps charging from being moved across it.
@@ -530,8 +537,9 @@ function drivesDone(s, from, to){
     const {key, km, dep, back}=commuteOn(day, s); if (km<=0) continue;
     const leg = dep>from && back<=to ? "day" : dep<=from && back>from && back<=to ? "back" : dep>from && dep<=to && back>to ? "out" : null;
     if (!leg) continue;
-    const part=leg==="day" ? 1 : 0.5;
-    out.push({ key, back, leg, km:km*part, cons:consFor(day, s), kwh:kwhFor(km*part, day, s) });
+    // km: half each way; energy: the learned split (outShare())
+    const part=leg==="day" ? 1 : 0.5, share=leg==="day" ? 1 : leg==="out" ? outShare(day, s) : 1-outShare(day, s);
+    out.push({ key, back, leg, km:km*part, cons:consFor(day, s), kwh:kwhFor(km, day, s)*share });
   }
   for (const e of s.errands) if (e.at>from && e.at<=to){
     const day=new Date(e.at);
@@ -1021,5 +1029,5 @@ export {
   H, DEF, STORE, LIMITS, clone, getPath, setPath, clampSetting, migrateTariffs, settingsFrom,
   pad, dateKey, DOW, shortDay, monIdx, atTime, startOfDay, addDays, hhmm, round5, hm5, dayLabel,
   SEASON, consFor, isTariffWinter, tariff, priceParts, totalPrice, wpow, features, fitModel, parsePrices, demoData, setErrand, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor,
-  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime
+  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare
 };

@@ -2,7 +2,7 @@
 // Usage: TZ=Europe/Copenhagen node tests/plan.test.js
 import fs from "node:fs";
 import assert from "node:assert";
-import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime } from "../ladeplan.js";
+import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, drivesFor, drivesDone } from "../ladeplan.js";
 
 if (process.env.TZ !== "Europe/Copenhagen") {
   console.error("Run with TZ=Europe/Copenhagen (the app assumes device time = Danish time).");
@@ -1450,6 +1450,29 @@ test("split: to-work and home stretches count as whole-day equivalents in the ra
   assert.ok(Math.abs(r.dayRate - r.rate * 0.5 / e.f) < 1e-9);
   const mixed = consEstimate(cS([...log, st(8, 59, 80, 62, { leg: "mixed" }), st(9, 20, 80, 72, { leg: "errand" })]), new Date(T0 + 9 * DAYMS));
   assert.deepStrictEqual(mixed.rows.slice(8).map(r => r.dayRate === r.rate), [true, true]);
+});
+
+test("split in use: the drive to work costs f of the day, the drive home the rest", () => {
+  // Owner-like log: 5 × to work, 5 × home, and 6 whole days so the estimate is active
+  const log = [...[0, 1, 2, 3, 4].map(OUT), ...[5, 6, 7, 8, 9].map(BACK), ...[10, 11, 12, 13, 14, 15].map(i => st(i, 78, 80, 51))];
+  const s = { ...cS(log), soc: 80, socAt: ms("2026-11-17T06:00"), depart: "07:00", home: "15:00" };
+  const day = new Date("2026-11-17T00:00"), f = outShare(day, s), whole = kwhFor(78, day, s);
+  assert.ok(f > 0.4 && f < 0.48, f);
+  const [out] = drivesDone(s, s.socAt, ms("2026-11-17T12:00"));
+  assert.deepStrictEqual([out.leg, out.km], ["out", 39]);
+  assert.ok(Math.abs(out.kwh - f * whole) < 1e-9);
+  const back = drivesDone({ ...s, socAt: ms("2026-11-17T12:00") }, ms("2026-11-17T12:00"), ms("2026-11-17T16:00"))[0];
+  assert.ok(Math.abs(back.kwh - (1 - f) * whole) < 1e-9);
+  assert.ok(Math.abs(out.kwh + back.kwh - whole) < 1e-9);   // the day's total is unchanged
+  const ret = drivesFor(s, new Date("2026-11-17T12:00"), ms("2026-11-19T00:00")).find(e => e.returning);
+  assert.ok(Math.abs(ret.need - (1 - f) * whole) < 1e-9);
+});
+
+test("split not in use: half each way when the learned consumption is off", () => {
+  const log = [...[0, 1, 2, 3, 4].map(OUT), ...[5, 6, 7, 8, 9].map(BACK), ...[10, 11, 12, 13, 14, 15].map(i => st(i, 78, 80, 51))];
+  const s = cS(log, { useEstCons: false });
+  assert.strictEqual(outShare(new Date("2026-12-14T00:00"), s), 0.5);
+  assert.strictEqual(outShare(new Date("2026-12-14T00:00"), cS([])), 0.5);
 });
 
 console.log(failed ? `\n${failed} failed` : "\nall passed");
