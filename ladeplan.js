@@ -157,6 +157,52 @@ function capacity(s){
   const e=capEstimate(s);
   return e.active ? e.B : s.battery;
 }
+/* ---------- consumption learned from readings ---------- */
+// Readings after drives (socLog) give battery points used over known km. Learning points per 100 km, not kWh, keeps
+// it apart from the capacity estimate: a trip then costs the points the car really used whatever capacity is assumed.
+// Usable stretch: a reading with no charging in between (assumed, chosen, or explained as charging), 10+ km, and
+// 15–60 points/100 km (junk such as a rising level or a reading taken before leaving falls outside). The last
+// CONS_N of them within CONS_DAYS of the newest; with 5+, any more than 40% from the median rate is left out.
+// Weights halve every CONS_HALF days back from the newest; the season value for `day` counts as CONS_PRIOR_KM of
+// driving, so a few readings move it only a little.
+const CONS_MIN_KM = 10, CONS_LO = 15, CONS_HI = 60, CONS_N = 20, CONS_DAYS = 45, CONS_HALF = 14, CONS_OUT = 0.40, CONS_PRIOR_KM = 100, CONS_AUTO = 5;
+// Points used over a socLog entry: from the stored levels, or (entries from before they were stored) its kWh at
+// the current capacity. null without a reading.
+function stretchPts(e, s){
+  if (e.actKwh==null) return null;
+  return Number.isFinite(e.fromPct) && Number.isFinite(e.readPct) ? r2(e.fromPct-e.readPct) : r2(e.actKwh/capacity(s)*100);
+}
+// Why a socLog entry with a reading can't teach consumption, or null if it can
+function stretchWhy(e, s){
+  if (!(Number.isFinite(e.chargedKwh) && e.chargedKwh<=0.05) || e.cause==="charging") return "charging";
+  if (!(e.km>=CONS_MIN_KM)) return "under 10 km";
+  const rate=stretchPts(e, s)/e.km*100;
+  return rate>=CONS_LO && rate<=CONS_HI ? null : "implausible";
+}
+// { rate, prior, pm, n, active, kwh, rows }: points/100 km blended with the season value for `day` (Date or ms),
+// its ± (points/100 km), stretches used, whether trips use it (s.useEstCons: null = once CONS_AUTO), kWh/100 km at
+// the capacity, and one row per reading { at, km, pts, rate, leg, why }.
+function consEstimate(s, day){
+  const B=capacity(s), prior=s.cons[s.seasons[new Date(day).getMonth()]]/B*100;
+  const rows=(s.socLog || []).filter(e=>e.actKwh!=null).map(e=>{ const pts=stretchPts(e, s);
+    return { at:e.at, km:e.km, pts, rate:e.km>0 ? pts/e.km*100 : null, leg:e.leg, why:stretchWhy(e, s) }; });
+  const valid=rows.filter(r=>!r.why), newest=valid.length ? valid[valid.length-1].at : 0;
+  for (const [i,r] of valid.entries()) if (i<valid.length-CONS_N || r.at<newest-CONS_DAYS*DAY) r.why="older";
+  let used=valid.filter(r=>!r.why);
+  if (used.length>=5){
+    const rs=used.map(r=>r.rate).sort((a,b)=>a-b), m=rs.length/2, med=rs.length%2 ? rs[Math.floor(m)] : (rs[m-1]+rs[m])/2;
+    for (const r of used) if (Math.abs(r.rate/med-1)>CONS_OUT) r.why="outlier";
+    used=used.filter(r=>!r.why);
+  }
+  const n=used.length, active=n>0 && (s.useEstCons===true || (s.useEstCons==null && n>=CONS_AUTO));
+  if (!n) return { rate:prior, prior, pm:0, n:0, active:false, kwh:prior*B/100, rows };
+  const w=r=>0.5**((newest-r.at)/DAY/CONS_HALF), D=used.reduce((a,r)=>a+w(r)*r.km, 0)+CONS_PRIOR_KM;
+  const rate=(used.reduce((a,r)=>a+w(r)*r.pts, 0)+prior*CONS_PRIOR_KM/100)/D*100;
+  // ±1 point per stretch from the display's rounding, plus the spread between stretches (n ≥ 2)
+  const round=Math.sqrt(used.reduce((a,r)=>a+w(r)**2, 0))/D*100;
+  const spread=n<2 ? 0 : Math.sqrt(used.reduce((a,r)=>a+(w(r)*(r.pts-rate*r.km/100))**2, 0)*n/(n-1))/D*100;
+  return { rate, prior, pm:Math.sqrt(round*round+spread*spread), n, active, kwh:rate*B/100, rows };
+}
 // Add a logged charging session (at: when it ended), or replace the one at the same time; at most CHARGES_MAX
 function logCharge(charges, e){
   return [...charges.filter(c=>c.at!==e.at), e].sort((a,b)=>a.at-b.at).slice(-CHARGES_MAX);
@@ -542,13 +588,9 @@ function driveTemp(s, from, to, weather){
   const ts=hrs.map(t=>weather.get(Math.floor(t/H)*H)).filter(w=>w && Number.isFinite(w.tdk)).map(w=>w.tdk);
   return ts.length ? Math.round(ts.reduce((a,v)=>a+v, 0)/ts.length*10)/10 : null;
 }
-// Whether a log entry can teach consumption: a reading, not explained by charging (cause, see explainReading()),
-// and a plausible consumption (8–35 kWh/100 km), so a missed or unknown charge doesn't count as driving.
-function usableReading(e){
-  if (e.actKwh==null || e.cause==="charging" || !(e.km>0)) return false;
-  const c=e.actKwh/e.km*100;
-  return c>=8 && c<=35;
-}
+// Whether a log entry can teach consumption (see consEstimate()): a reading with no charging in between, 10+ km,
+// and 15–60 points/100 km, so a missed or unknown charge doesn't count as driving.
+function usableReading(e, s){ return e.actKwh!=null && !stretchWhy(e, s); }
 // After a km correction: recount the last reading's km and predicted energy (the overrides now apply).
 function relogKm(log, s){
   const last=log[log.length-1]; if (!last) return log;
@@ -926,5 +968,5 @@ export {
   H, DEF, STORE, LIMITS, clone, getPath, setPath, clampSetting, migrateTariffs, settingsFrom,
   pad, dateKey, DOW, shortDay, monIdx, atTime, startOfDay, addDays, hhmm, round5, hm5, dayLabel,
   SEASON, consFor, isTariffWinter, tariff, priceParts, totalPrice, wpow, features, fitModel, parsePrices, demoData, setErrand, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor,
-  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp
+  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp, consEstimate, stretchPts
 };

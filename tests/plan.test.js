@@ -2,7 +2,7 @@
 // Usage: TZ=Europe/Copenhagen node tests/plan.test.js
 import fs from "node:fs";
 import assert from "node:assert";
-import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp } from "../ladeplan.js";
+import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts } from "../ladeplan.js";
 
 if (process.env.TZ !== "Europe/Copenhagen") {
   console.error("Run with TZ=Europe/Copenhagen (the app assumes device time = Danish time).");
@@ -926,14 +926,14 @@ test("below after a drive: drove more corrects the km; charging answers keep it 
   const r = readAt(s, "2026-10-19T18:00", 45);   // estimate 57%, car 45%: 20.3 vs 13.26 kWh
   assert.strictEqual(r.q, "low");
   assert.strictEqual(r.logged.chosenKwh, 0);
-  assert.ok(usableReading(r.logged));
+  assert.ok(usableReading(r.logged, s));
   s.overrides = { "2026-10-19": 120 };
   let log = relogKm(r.log, s);
   ({ socLog: log } = explainReading(r.history, log, r.reading.at, "drove"));
   assert.deepStrictEqual([log[0].km, log[0].cause], [120, "km"]);
   const c = explainReading(r.history, r.log, r.reading.at, "charged-elsewhere");
   assert.strictEqual(c.socLog[0].cause, "charging");
-  assert.ok(!usableReading(c.socLog[0]));
+  assert.ok(!usableReading(c.socLog[0], s));
 });
 
 test("above the estimate asks the other way; small differences ask nothing", () => {
@@ -1091,8 +1091,9 @@ test("ad hoc charging still running: the rest is a session choice until it ends,
 test("impossible consumption is not usable, without an answer", () => {
   const s = hist("2026-10-19T06:00");
   const neg = readAt(s, "2026-10-19T18:00", 85).logged;   // higher than before the drive
-  assert.ok(neg.actKwh < 0 && !usableReading(neg));
-  assert.ok(!usableReading(readAt(s, "2026-10-19T18:00", 20).logged));   // 34.8 kWh for 78 km = 45 kWh/100 km
+  assert.ok(neg.actKwh < 0 && !usableReading(neg, s));
+  assert.ok(!usableReading(readAt(s, "2026-10-19T18:00", 20).logged, s));   // 60 points for 78 km = 77 per 100 km
+  assert.ok(usableReading(readAt(s, "2026-10-19T18:00", 36).logged, s));    // 44 points for 78 km = 56 per 100 km
 });
 
 /* ---------- battery capacity from logged charging ---------- */
@@ -1218,6 +1219,72 @@ test("a read start: the level is a reading with no drive or charging since", () 
   assert.ok(!readStart({ ...s, planned: [[t + 10 * 60e3, t + 40 * 60e3]] }, now));          // charging since
   assert.ok(!readStart({ ...s, errands: [{ at: t + 30 * 60e3, km: 20 }] }, now));           // a drive since
   assert.ok(!readStart({ ...s, readAt: null }, now));
+});
+
+/* ---------- consumption estimate ---------- */
+// Readings after drives in points: no charging in between, one day apart. Capacity 50 kWh (no logged charges).
+const cS = (log, o = {}) => ({ ...clone(DEF), battery: 50, socLog: log, ...o });
+const st = (i, km, from, to, o = {}) => ({ at: T0 + i * DAYMS, from: T0 + i * DAYMS - 10 * 3600e3, date: null, leg: "day",
+  km, predKwh: km * 0.2, chargedKwh: 0, chosenKwh: 0, startKwh: from / 2, actKwh: (from - to) / 2, fromPct: from, readPct: to, ...o });
+const SIX = [0, 1, 2, 3, 4, 5].map(i => st(i, 78, 80, 51));   // 29 points for 78 km = 37.2 per 100 km
+
+test("consEstimate: ratio of points to km, blended with the season prior", () => {
+  const e = consEstimate(cS(SIX), new Date(T0 + 5 * DAYMS));
+  assert.strictEqual(e.prior, 40);                  // 20 kWh/100 km at 50 kWh
+  assert.ok(e.rate > 37 && e.rate < 38, e.rate);    // pulled slightly towards 40 by 100 km of prior
+  assert.ok(e.active && e.n === 6);
+  assert.ok(Math.abs(e.kwh - e.rate / 2) < 1e-9);
+  assert.ok(e.pm > 0 && e.pm < 2, e.pm);
+});
+
+test("consEstimate: junk, charging and short stretches are left out with a reason", () => {
+  const rows = consEstimate(cS([st(0, 39, 30, 30), st(1, 16, 65, 44), st(2, 39, 80, 64, { chargedKwh: 5 }),
+    st(3, 39, 70, 55, { cause: "charging" }), st(4, 3, 50, 48), st(5, 39, 60, 60, { actKwh: null, readPct: null })]), new Date(T0)).rows;
+  assert.deepStrictEqual(rows.map(r => r.why), ["implausible", "implausible", "charging", "charging", "under 10 km"]);
+  assert.deepStrictEqual([rows[1].km, rows[1].pts, rows[1].rate.toFixed(1)], [16, 21, "131.3"]);
+});
+
+test("consEstimate: outliers beyond 40% of the median and stretches older than 45 days", () => {
+  const old = st(-46, 78, 80, 51), odd = st(6, 78, 80, 80 - 78 * 0.55);
+  const e = consEstimate(cS([old, ...SIX.slice(0, 5), odd]), new Date(T0));
+  assert.deepStrictEqual(e.rows.map(r => r.why), ["older", null, null, null, null, null, "outlier"]);
+  assert.strictEqual(e.n, 5);
+  const many = consEstimate(cS([...Array(25)].map((_, i) => st(i, 78, 80, 51))), new Date(T0));
+  assert.strictEqual(many.n, 20);
+  assert.deepStrictEqual(many.rows.slice(0, 6).map(r => r.why), ["older", "older", "older", "older", "older", null]);
+});
+
+test("consEstimate: recent stretches count more", () => {
+  const e = consEstimate(cS([st(0, 78, 80, 60), st(28, 78, 80, 40)]), new Date(T0));   // 25.6, then 51.3 per 100 km
+  const flat = (20 + 40 + 40) / (78 + 78 + 100) * 100;
+  assert.ok(e.rate > flat + 2, `${e.rate} vs ${flat}`);
+});
+
+test("consEstimate: fewer than 5 stretches stays inactive unless switched on", () => {
+  const three = cS(SIX.slice(0, 3));
+  assert.ok(!consEstimate(three, new Date(T0)).active);
+  assert.ok(consEstimate({ ...three, useEstCons: true }, new Date(T0)).active);
+  assert.ok(!consEstimate(cS(SIX, { useEstCons: false }), new Date(T0)).active);
+  const none = consEstimate(cS([]), new Date(T0));
+  assert.deepStrictEqual([none.rate, none.n, none.active, none.pm], [40, 0, false, 0]);
+  assert.ok(!consEstimate({ ...cS([]), useEstCons: true }, new Date(T0)).active);
+});
+
+test("consEstimate: an old entry without levels is converted at the current capacity", () => {
+  const old = st(0, 78, 80, 51); delete old.fromPct; delete old.readPct;   // actKwh 14.5 at 50 kWh = 29 points
+  assert.strictEqual(stretchPts(old, cS([old])), 29);
+  assert.strictEqual(stretchPts({ ...old, actKwh: null }, cS([old])), null);
+  assert.strictEqual(consEstimate(cS([old]), new Date(T0)).n, 1);
+});
+
+test("consEstimate on the owner's stretches (km, points) lands near 37–39", () => {
+  // From the History CSV 2026-10-20..12-11, in order; the junk ones (rising level, 0 points, 21 points on 16 km,
+  // readings taken as "at work" before leaving) must be left out
+  const R = [[16, -1], [39, 15.57], [46, 17], [39, 30], [39, 15], [25, 9], [3, 2], [39, 17.55], [44, 14], [44, 18], [39, 15], [39, 11], [59, 18],
+    [16, 21], [78, 25], [47.5, 13], [54, 24], [39, 16], [78, 30], [55, 27], [30, 28], [50, 15], [50, 27], [39, 12], [39, 20], [39, 0], [17, 9], [101, 42], [78, 29], [78, 26]];
+  const e = consEstimate(cS(R.map(([km, p], i) => st(i * 1.75, km, 80, 80 - p)), { battery: 48.2 }), new Date(T0 + 52 * DAYMS));
+  assert.ok(e.rate > 36 && e.rate < 40, e.rate);
+  assert.ok(e.n >= 15, e.n);
 });
 
 console.log(failed ? `\n${failed} failed` : "\nall passed");
