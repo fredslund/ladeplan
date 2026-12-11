@@ -2,7 +2,7 @@
 // Usage: TZ=Europe/Copenhagen node tests/plan.test.js
 import fs from "node:fs";
 import assert from "node:assert";
-import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime } from "../ladeplan.js";
+import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, drivesFor, drivesDone } from "../ladeplan.js";
 
 if (process.env.TZ !== "Europe/Copenhagen") {
   console.error("Run with TZ=Europe/Copenhagen (the app assumes device time = Danish time).");
@@ -1323,9 +1323,12 @@ test("consEstimate on the owner's stretches (km, points) lands near 37–39", ()
   // readings taken as "at work" before leaving) must be left out
   const R = [[16, -1], [39, 15.57], [46, 17], [39, 30], [39, 15], [25, 9], [3, 2], [39, 17.55], [44, 14], [44, 18], [39, 15], [39, 11], [59, 18],
     [16, 21], [78, 25], [47.5, 13], [54, 24], [39, 16], [78, 30], [55, 27], [30, 28], [50, 15], [50, 27], [39, 12], [39, 20], [39, 0], [17, 9], [101, 42], [78, 29], [78, 26]];
-  const e = consEstimate(cS(R.map(([km, p], i) => st(i * 1.75, km, 80, 80 - p)), { battery: 48.2 }), new Date(T0 + 52 * DAYMS));
-  assert.ok(e.rate > 36 && e.rate < 40, e.rate);
+  const LEGS = ["errand", "back", "back", "back", "back", "errand", "errand", "back", "out", "back", "back", "out", "mixed", "errand", "day",
+    "out", "mixed", "back", "day", "back", "back", "out", "back", "out", "back", "back", "errand", "day", "day", "day"];
+  const e = consEstimate(cS(R.map(([km, p], i) => st(i * 1.75, km, 80, 80 - p, { leg: LEGS[i] })), { battery: 48.2 }), new Date(T0 + 52 * DAYMS));
+  assert.ok(e.rate > 36 && e.rate < 40, e.rate);   // 39.1: only 2 plain to-work readings, so f ≈ 0.47 corrects little yet
   assert.ok(e.n >= 15, e.n);
+  assert.ok(e.f > 0.42 && e.f < 0.48, e.f);
 });
 
 test("an active estimate sets each trip's energy; inactive leaves plans unchanged", () => {
@@ -1410,6 +1413,83 @@ test("a learned rate fades towards the season value and lapses after 45 days wit
   assert.ok(soon.rate < later.rate && later.rate < 40, `${soon.rate} ${later.rate}`);
   assert.ok(!gone.active && gone.n === 0);
   assert.strictEqual(kwhFor(78, at(51), cS(SIX)), 78 * 20 / 100);
+});
+
+/* ---------- out/back split ---------- */
+const OUT = i => st(i, 39, 80, 80 - 11.7, { leg: "out" });    // 30 points/100 km
+const BACK = i => st(i, 39, 80, 80 - 16.4, { leg: "back" });  // 42 points/100 km
+
+test("split: learned from plain to-work and home stretches, starting from half", () => {
+  const e = consEstimate(cS([0, 1, 2, 3, 4].map(OUT).concat([5, 6, 7, 8, 9].map(BACK))), new Date(T0 + 9 * DAYMS));
+  assert.deepStrictEqual([e.nOut, e.nBack], [5, 5]);
+  assert.ok(e.f > 0.42 && e.f < 0.47, e.f);     // pulled from 30/72 = 0.417 towards 0.5 by the prior
+  assert.strictEqual(consEstimate(cS([0, 1, 2].map(i => st(i, 78, 80, 51))), new Date(T0)).f, 0.5);
+  assert.strictEqual(consEstimate(cS([]), new Date(T0)).f, 0.5);
+});
+
+test("split: override days and another one-way distance don't count", () => {
+  const log = [st(0, 44, 80, 66, { leg: "out" }), st(1, 50, 80, 60, { leg: "back" }), OUT(2), BACK(3)];
+  const e = consEstimate(cS(log), new Date(T0 + 3 * DAYMS));
+  assert.deepStrictEqual([e.nOut, e.nBack], [1, 1]);
+  const moved = consEstimate(cS(log, { kmOneWay: 40 }), new Date(T0 + 3 * DAYMS));
+  assert.deepStrictEqual([moved.nOut, moved.nBack, moved.f], [0, 0, 0.5]);
+});
+
+test("split: stays at half until there are plain readings both ways", () => {
+  const days = [5, 6, 7, 8, 9].map(i => st(i, 78, 80, 80 - 28.5));
+  const e = consEstimate(cS([0, 1, 2, 3, 4].map(BACK).concat(days)), new Date(T0 + 10 * DAYMS));
+  assert.deepStrictEqual([e.f, e.nOut, e.nBack], [0.5, 0, 5]);
+  assert.strictEqual(consEstimate(cS([0, 1, 2, 3, 4].map(OUT).concat(days)), new Date(T0 + 10 * DAYMS)).f, 0.5);
+});
+
+test("split: a stretch left out as an outlier doesn't move it", () => {
+  const base = [OUT(0), OUT(1), ...[2, 3, 4, 5].map(BACK), ...[6, 7, 8, 9].map(i => st(i, 78, 80, 80 - 28.5))];
+  const day = new Date(T0 + 12 * DAYMS), clean = consEstimate(cS(base), day);
+  const e = consEstimate(cS([...base, st(10, 39, 80, 80 - 21.45, { leg: "out" })]), day);   // 55/100 km, read late
+  assert.strictEqual(e.rows[10].why, "outlier");
+  assert.ok(Math.abs(e.f - clean.f) < 1e-9, `${e.f} vs ${clean.f}`);
+  assert.deepStrictEqual([e.nOut, e.nBack], [2, 4]);
+  assert.ok(Math.abs(e.rate - clean.rate) < 1e-9);
+});
+
+test("split: clamped to 30–70%", () => {
+  const lo = i => st(i, 39, 80, 80 - 6.24, { leg: "out" }), hi = i => st(i, 39, 80, 80 - 22.62, { leg: "back" });   // 16 vs 58
+  const e = consEstimate(cS([...Array(10)].map((_, i) => lo(i)).concat([...Array(10)].map((_, i) => hi(10 + i)))), new Date(T0 + 19 * DAYMS));
+  assert.strictEqual(e.f, 0.3);
+});
+
+test("split: to-work and home stretches count as whole-day equivalents in the rate", () => {
+  // 2 to work, 6 home (read more often at home): raw ratio 39.0, converted ≈ 37
+  const log = [OUT(0), OUT(1), ...[2, 3, 4, 5, 6, 7].map(BACK)];
+  const e = consEstimate(cS(log), new Date(T0 + 7 * DAYMS));
+  assert.ok(e.rate > 37 && e.rate < 38.6, e.rate);
+  const r = e.rows[0];
+  assert.ok(Math.abs(r.dayRate - r.rate * 0.5 / e.f) < 1e-9);
+  const mixed = consEstimate(cS([...log, st(8, 59, 80, 62, { leg: "mixed" }), st(9, 20, 80, 72, { leg: "errand" })]), new Date(T0 + 9 * DAYMS));
+  assert.deepStrictEqual(mixed.rows.slice(8).map(r => r.dayRate === r.rate), [true, true]);
+});
+
+test("split in use: the drive to work costs f of the day, the drive home the rest", () => {
+  // Owner-like log: 5 × to work, 5 × home, and 6 whole days so the estimate is active
+  const log = [...[0, 1, 2, 3, 4].map(OUT), ...[5, 6, 7, 8, 9].map(BACK), ...[10, 11, 12, 13, 14, 15].map(i => st(i, 78, 80, 51))];
+  const s = { ...cS(log), soc: 80, socAt: ms("2026-11-17T06:00"), depart: "07:00", home: "15:00" };
+  const day = new Date("2026-11-17T00:00"), f = outShare(day, s), whole = kwhFor(78, day, s);
+  assert.ok(f > 0.4 && f < 0.48, f);
+  const [out] = drivesDone(s, s.socAt, ms("2026-11-17T12:00"));
+  assert.deepStrictEqual([out.leg, out.km], ["out", 39]);
+  assert.ok(Math.abs(out.kwh - f * whole) < 1e-9);
+  const back = drivesDone({ ...s, socAt: ms("2026-11-17T12:00") }, ms("2026-11-17T12:00"), ms("2026-11-17T16:00"))[0];
+  assert.ok(Math.abs(back.kwh - (1 - f) * whole) < 1e-9);
+  assert.ok(Math.abs(out.kwh + back.kwh - whole) < 1e-9);   // the day's total is unchanged
+  const ret = drivesFor(s, new Date("2026-11-17T12:00"), ms("2026-11-19T00:00")).find(e => e.returning);
+  assert.ok(Math.abs(ret.need - (1 - f) * whole) < 1e-9);
+});
+
+test("split not in use: half each way when the learned consumption is off", () => {
+  const log = [...[0, 1, 2, 3, 4].map(OUT), ...[5, 6, 7, 8, 9].map(BACK), ...[10, 11, 12, 13, 14, 15].map(i => st(i, 78, 80, 51))];
+  const s = cS(log, { useEstCons: false });
+  assert.strictEqual(outShare(new Date("2026-12-14T00:00"), s), 0.5);
+  assert.strictEqual(outShare(new Date("2026-12-14T00:00"), cS([])), 0.5);
 });
 
 console.log(failed ? `\n${failed} failed` : "\nall passed");
