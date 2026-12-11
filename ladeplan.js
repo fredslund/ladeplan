@@ -170,8 +170,9 @@ function capacity(s){
 // Usable stretch: a reading with no charging in between (assumed, chosen, or explained as charging), 10+ km, and
 // 15–60 points/100 km (junk such as a rising level or a reading taken before leaving falls outside). The last
 // CONS_N of them within CONS_DAYS of the newest; with 5+, any more than 40% from the median rate is left out.
-// Weights halve every CONS_HALF days back from the newest; the season value for `day` counts as CONS_PRIOR_KM of
-// driving, so a few readings move it only a little.
+// Window and weights count back from `day` (or the newest stretch, if later), so without new readings the
+// learned rate fades towards the season value (weights halve every CONS_HALF days, the season value for `day` counts
+// as CONS_PRIOR_KM of driving) and lapses after CONS_DAYS.
 const CONS_MIN_KM = 10, CONS_LO = 15, CONS_HI = 60, CONS_N = 20, CONS_DAYS = 45, CONS_HALF = 14, CONS_OUT = 0.40, CONS_PRIOR_KM = 100, CONS_AUTO = 5;
 // Points used over a socLog entry: from the stored levels; for entries from before they were stored, from the
 // history readings at its start and end (the car's own %), else its kWh at the current capacity (which may differ
@@ -197,8 +198,8 @@ function consEstimate(s, day){
   const B=capacity(s), prior=s.cons[s.seasons[new Date(day).getMonth()]]/B*100;
   const rows=(s.socLog || []).filter(e=>e.actKwh!=null).map(e=>{ const pts=stretchPts(e, s);
     return { at:e.at, km:e.km, pts, rate:e.km>0 ? pts/e.km*100 : null, leg:e.leg, why:stretchWhy(e, s) }; });
-  const valid=rows.filter(r=>!r.why), newest=valid.length ? valid[valid.length-1].at : 0;
-  for (const [i,r] of valid.entries()) if (i<valid.length-CONS_N || r.at<newest-CONS_DAYS*DAY) r.why="older";
+  const valid=rows.filter(r=>!r.why), ref=Math.max(new Date(day).getTime(), valid.length ? valid[valid.length-1].at : 0);
+  for (const [i,r] of valid.entries()) if (i<valid.length-CONS_N || r.at<ref-CONS_DAYS*DAY) r.why="older";
   let used=valid.filter(r=>!r.why);
   if (used.length>=5){
     const rs=used.map(r=>r.rate).sort((a,b)=>a-b), m=rs.length/2, med=rs.length%2 ? rs[Math.floor(m)] : (rs[m-1]+rs[m])/2;
@@ -207,7 +208,7 @@ function consEstimate(s, day){
   }
   const n=used.length, active=n>0 && (s.useEstCons===true || (s.useEstCons==null && n>=CONS_AUTO));
   if (!n) return { rate:prior, prior, pm:0, n:0, active:false, kwh:prior*B/100, rows };
-  const w=r=>0.5**((newest-r.at)/DAY/CONS_HALF), D=used.reduce((a,r)=>a+w(r)*r.km, 0)+CONS_PRIOR_KM;
+  const w=r=>0.5**((ref-r.at)/DAY/CONS_HALF), D=used.reduce((a,r)=>a+w(r)*r.km, 0)+CONS_PRIOR_KM;
   const rate=(used.reduce((a,r)=>a+w(r)*r.pts, 0)+prior*CONS_PRIOR_KM/100)/D*100;
   // ±1 point per stretch from the display's rounding, plus the spread between stretches (n ≥ 2)
   const round=Math.sqrt(used.reduce((a,r)=>a+w(r)**2, 0))/D*100;
@@ -715,10 +716,17 @@ function addErrand(s, km, at, now){
   for (const e of old) r=setErrand({ ...s, ...r }, e.at, 0, now);
   return setErrand({ ...s, ...r }, at-1, km, now);
 }
-// An extra drive told with a low reading (addErrand()), counted in that reading's km and predicted energy too
+// An extra drive told with a low reading (addErrand()), counted in that reading's km and predicted energy too, if
+// that reading was logged (the last socLog entry, at `at`). setErrand() drops errands older than the level, so the
+// recount uses the errands as they were (and those already in the history), with the told one in place of any told
+// in the 10 minutes before.
 function tellErrand(s, km, at, now){
-  const r=addErrand(s, km, at, now);
-  return { ...r, socLog:relogKm(s.socLog, { ...s, ...r }) };
+  const r=addErrand(s, km, at, now), last=s.socLog[s.socLog.length-1];
+  if (!last || last.at!==at) return { ...r, socLog:s.socLog };
+  const told=e=>e.at<at && e.at>at-10*60e3;
+  const known=[...s.errands, ...s.history.filter(h=>h.k==="drive" && h.src==="errand" && !s.errands.some(e=>e.at===h.at)).map(h=>({ at:h.at, km:h.km }))];
+  const errands=[...known.filter(e=>!told(e)), ...(km>0 ? [{ at:at-1, km }] : [])];
+  return { ...r, socLog:relogKm(s.socLog, { ...s, ...r, errands }) };
 }
 // After a km correction for a day: its drive entry (if recorded) takes the new distance.
 function correctDrive(history, key, s){

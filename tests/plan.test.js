@@ -1310,7 +1310,7 @@ test("the planner uses the learned consumption for the next commute", () => {
   const { P, s } = run(iso, learned), base = run(iso, s => { learned(s); s.useEstCons = false; }).P;
   const ev = P.events.find(e => e.check), ev0 = base.events.find(e => e.check);
   assert.ok(Math.abs(ev0.need - 78 * 20 / 100) < 1e-9);
-  assert.ok(Math.abs(ev.need - 78 * consEstimate(s, new Date(ev.t)).rate * 50 / 1e4) < 1e-9, ev.need);
+  assert.ok(Math.abs(ev.need - 78 * consEstimate(s, startOfDay(new Date(ev.t))).rate * 50 / 1e4) < 1e-9, ev.need);
   assert.ok(ev.need < ev0.need - 0.5, `${ev.need} vs ${ev0.need}`);   // 37.7 vs 40 points: 0.9 kWh less
 });
 
@@ -1340,6 +1340,35 @@ test("an extra drive told with a low reading is counted in that reading's km", (
   const x = tellErrand({ ...s, socLog: r.log, history: r.history }, 20, r.reading.at, new Date("2026-10-19T18:01"));
   assert.strictEqual(x.socLog[0].km, 98);
   assert.ok(x.errands.some(e => e.km === 20));
+});
+
+test("a told errand keeps the earlier errands in the reading's km", () => {
+  // 15 km errand at 10:00; at 18:00 a low reading; the owner tells another 20 km
+  const s = soc("2026-12-12T08:00"); s.readAt = s.socAt; s.readSoc = 80;
+  Object.assign(s, setErrand(s, ms("2026-12-12T10:00"), 15, new Date("2026-12-12T10:05")));
+  const now = new Date("2026-12-12T18:00");
+  s.socLog = logReading([], readingEst(s, now), 50, s, now);
+  assert.strictEqual(s.socLog[0].km, 15);
+  s.socAt = s.readAt = now.getTime(); s.readSoc = 50;
+  const x = tellErrand(s, 20, now.getTime(), new Date("2026-12-12T18:01"));
+  assert.strictEqual(x.socLog[0].km, 35);
+  assert.strictEqual(tellErrand({ ...s, ...x }, 25, now.getTime(), new Date("2026-12-12T18:02")).socLog[0].km, 40);   // told again: replaces
+});
+
+test("a told errand with no reading logged leaves older entries alone", () => {
+  const s = soc("2026-12-12T18:00"); s.readAt = s.socAt; s.readSoc = 40;
+  s.socLog = [{ at: ms("2026-12-10T18:00"), from: ms("2026-12-10T06:00"), km: 50, predKwh: 10, chargedKwh: 0, startKwh: 40, actKwh: 14 }];
+  const x = tellErrand(s, 20, ms("2026-12-12T18:00"), new Date("2026-12-12T18:01"));
+  assert.deepStrictEqual(x.socLog, s.socLog);
+  assert.ok(x.errands.some(e => e.km === 20));
+});
+
+test("a learned rate fades towards the season value and lapses after 45 days without readings", () => {
+  const at = d => new Date(T0 + d * DAYMS);   // SIX: newest on day 5, 37.2 points/100 km; prior 40
+  const soon = consEstimate(cS(SIX), at(6)), later = consEstimate(cS(SIX), at(35)), gone = consEstimate(cS(SIX), at(51));
+  assert.ok(soon.rate < later.rate && later.rate < 40, `${soon.rate} ${later.rate}`);
+  assert.ok(!gone.active && gone.n === 0);
+  assert.strictEqual(kwhFor(78, at(51), cS(SIX)), 78 * 20 / 100);
 });
 
 console.log(failed ? `\n${failed} failed` : "\nall passed");
