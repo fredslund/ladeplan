@@ -707,6 +707,16 @@ function setErrand(s, at, km, now){
   const soc=missedMs(s, at-1, at)>0 ? Math.min(100, Math.max(0, s.soc-kwhFor(km-old, new Date(at), s)/capacity(s)*100)) : s.soc;
   return { errands, history: km>0 && at<=t ? histSort([...rest, errandEntry({ at, km }, s)], t) : rest, soc };
 }
+// The extra drives on the date of `day` (Date or ms), in time order, for the Next 7 days rows
+function errandsOn(s, day){
+  const key=dateKey(new Date(day));
+  return s.errands.filter(e=>dateKey(new Date(e.at))===key).sort((a,b)=>a.at-b.at);
+}
+// Default time for a new extra drive on `day`: 30 minutes after the return time on a commute day, else 10:00
+function errandTime(day, s){
+  const c=commuteOn(day, s);
+  return c.km>0 ? hhmm(c.back+30*60e3) : "10:00";
+}
 // An errand told with a reading at `at` (it explains a low reading with no drive logged): just before the reading,
 // so it sorts first and the level the reading set already includes it. Replaces an errand told within the 10
 // minutes before (the reading may have been nudged since). 0 km removes it. Returns { errands, history, soc }.
@@ -992,5 +1002,5 @@ export {
   H, DEF, STORE, LIMITS, clone, getPath, setPath, clampSetting, migrateTariffs, settingsFrom,
   pad, dateKey, DOW, shortDay, monIdx, atTime, startOfDay, addDays, hhmm, round5, hm5, dayLabel,
   SEASON, consFor, isTariffWinter, tariff, priceParts, totalPrice, wpow, features, fitModel, parsePrices, demoData, setErrand, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor,
-  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp, consEstimate, stretchPts, tellErrand
+  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime
 };

@@ -135,6 +135,9 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
 /* A changed day: its usual km and Reset on a second line, so the inputs stay in one column */
 .trip .usual{display:block;font-size:12.5px;font-weight:400;color:var(--muted)}
 .trip .usual .linkbtn{font-size:12.5px;padding:2px 4px;margin:-2px -4px}
+.trip .xd{display:block;font-size:12.5px;font-weight:400;color:var(--muted)}
+.trip .xd .linkbtn{font-size:12.5px;padding:2px 4px;margin:-2px -4px 0 2px}
+.trip .xform{grid-column:1/-1;margin-top:-2px}
 .linkbtn{background:none;border:0;color:var(--known);font:500 13px var(--sans);cursor:pointer;padding:4px}
 .btn{font:600 14px var(--sans);background:var(--known);color:#fff;border:0;border-radius:8px;padding:10px 14px;cursor:pointer}
 .btn.ghost{background:transparent;color:var(--known);border:1px solid var(--line)}
@@ -346,7 +349,7 @@ import {
   H, STORE, LIMITS, getPath, setPath, clampSetting, pad, dateKey, DOW, shortDay,
   startOfDay, addDays, atTime, hhmm, hm5, dayLabel, SEASON, isTariffWinter, wpow, parsePrices, demoData,
   buildHours, plan, cheapLimit, fmtKr, pct, decide, settingsFrom, kmOn, patternKm, commitFrom, addCharge, notePlanned, logReading, relogKm, levelEst, readingEst, rollLevel, readingQuestion, explainReading, addErrand, setErrand,
-  recordHistory, addReading, addLevel, correctDrive, historyCsv, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, tellErrand
+  recordHistory, addReading, addLevel, correctDrive, historyCsv, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, tellErrand, errandsOn, errandTime
 } from "./ladeplan.js";
 
 /* ---------- storage ---------- */
@@ -435,6 +438,7 @@ function takeReading(v){
 // Store a change from setErrand(), addErrand() or addCharge(); the level may have been corrected for it
 function applyChange({ soc, ...rest }){
   Object.assign(S, rest);
+  if (rest.errands) renderTrips(new Date());   // Next 7 days lists each day's extra drives
   if (soc!==S.soc){ S.soc=soc; renderSocInput(); }
 }
 function setKm(key, v){
@@ -757,6 +761,8 @@ function renderTimeline(P, now){
     : `<p class="note">No trips or charging in the next days.</p>`;
 }
 
+// TD: the open "+ Extra drive" form in Next 7 days ({ key, km, time }) or null; one at a time, kept across re-renders
+let TD=null;
 function renderTrips(now){
   const box=document.getElementById("trips"); box.innerHTML="";
   for (let i=0;i<7;i++){
@@ -765,9 +771,16 @@ function renderTrips(now){
     // An override that matches the weekly pattern changes nothing for now, so it isn't shown as changed
     const changed=ov!=null && ov!==pat;
     const row=document.createElement("div"); row.className="trip";
+    const open=TD?.key===key;
+    const drives=errandsOn(S, day).map(e=>`<span class="xd">Extra drive ${hhmm(e.at)} · ${e.km} km <button type="button" class="linkbtn" data-at="${e.at}" aria-label="Remove extra drive ${hhmm(e.at)} on ${key}">Remove</button></span>`).join("");
     row.innerHTML=`<div class="d">${i===0?"Today":i===1?"Tomorrow":DOW[day.getDay()]}<small>${day.getDate()}/${day.getMonth()+1}</small>
-        ${changed?`<span class="usual" id="usual_${key}">usual ${pat} km · <button type="button" class="linkbtn" aria-label="Reset to ${pat} km">Reset</button></span>`:""}</div>
-      <input type="number" min="0" step="1" id="trip_${key}" aria-label="Kilometres on ${key}" value="${ov!=null?ov:pat}"${changed?` aria-describedby="usual_${key}"`:""}>`;
+        ${changed?`<span class="usual" id="usual_${key}">usual ${pat} km · <button type="button" class="linkbtn" aria-label="Reset to ${pat} km">Reset</button></span>`:""}
+        ${drives}${open?"":`<span class="xd"><button type="button" class="linkbtn" id="xdAdd_${key}" style="margin-left:-4px">+ Extra drive</button></span>`}</div>
+      <input type="number" min="0" step="1" id="trip_${key}" aria-label="Kilometres on ${key}" value="${ov!=null?ov:pat}"${changed?` aria-describedby="usual_${key}"`:""}>
+      ${open?`<div class="xform socup"><div class="row"><label class="field"><span>Km</span><input type="number" min="1" step="1" id="tdKm" value="${TD.km}"></label>
+        <label class="field"><span>When</span><input type="time" id="tdTime" value="${TD.time}"></label></div>
+        <p class="note err" id="tdErr" hidden></p>
+        <div class="row"><button type="button" class="btn" id="tdSave">Save</button><button type="button" class="linkbtn" id="tdCancel">Cancel</button></div></div>`:""}`;
     row.querySelector("input").addEventListener("change",e=>{
       // An emptied field keeps the previous value instead of becoming 0 (car home)
       const v=e.target.value;
@@ -775,8 +788,25 @@ function renderTrips(now){
       setKm(key, Math.max(0, Math.round(Number(v)))); saveSettings(); renderTrips(now); recompute();
     });
     // The row is rebuilt without the button, so keep focus on that day's field
-    if (changed) row.querySelector("button").addEventListener("click",()=>{ setKm(key, pat); saveSettings(); renderTrips(now); recompute(); document.getElementById(`trip_${key}`).focus(); });
+    if (changed) row.querySelector(".usual button").addEventListener("click",()=>{ setKm(key, pat); saveSettings(); renderTrips(now); recompute(); document.getElementById(`trip_${key}`).focus(); });
+    // Extra drives on this day (setErrand(); the Battery card's form edits the same list)
+    const done=()=>{ saveSettings(); renderTrips(now); recompute(); if (XD?.kind==="drive") renderExtra(); document.getElementById(`xdAdd_${key}`)?.focus(); };
+    for (const b of row.querySelectorAll("[data-at]")) b.addEventListener("click",()=>{ applyChange(setErrand(S, Number(b.dataset.at), 0, new Date())); done(); });
     box.appendChild(row);
+    if (!open){
+      row.querySelector(`#xdAdd_${key}`).addEventListener("click",()=>{ TD={ key, km:"", time:errandTime(day, S) }; renderTrips(now); document.getElementById("tdKm").focus(); });
+      continue;
+    }
+    const $=id=>document.getElementById(id);
+    $("tdKm").oninput=e=>{ TD.km=e.target.value; };
+    $("tdTime").oninput=e=>{ TD.time=e.target.value; };
+    $("tdCancel").onclick=()=>{ TD=null; renderTrips(now); $(`xdAdd_${key}`).focus(); };
+    $("tdSave").onclick=()=>{
+      const km=Math.round(Number(TD.km));
+      if (!(km>=1) || !TD.time){ $("tdErr").hidden=false; $("tdErr").textContent="Enter the km and a time."; return; }
+      applyChange(setErrand(S, atTime(day, TD.time).getTime(), km, new Date()));
+      TD=null; done();
+    };
   }
 }
 

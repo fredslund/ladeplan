@@ -2,7 +2,7 @@
 // Usage: TZ=Europe/Copenhagen node tests/plan.test.js
 import fs from "node:fs";
 import assert from "node:assert";
-import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts, tellErrand } from "../ladeplan.js";
+import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime } from "../ladeplan.js";
 
 if (process.env.TZ !== "Europe/Copenhagen") {
   console.error("Run with TZ=Europe/Copenhagen (the app assumes device time = Danish time).");
@@ -1219,6 +1219,47 @@ test("a read start: the level is a reading with no drive or charging since", () 
   assert.ok(!readStart({ ...s, planned: [[t + 10 * 60e3, t + 40 * 60e3]] }, now));          // charging since
   assert.ok(!readStart({ ...s, errands: [{ at: t + 30 * 60e3, km: 20 }] }, now));           // a drive since
   assert.ok(!readStart({ ...s, readAt: null }, now));
+});
+
+/* ---------- extra drives on any day ---------- */
+test("errandsOn lists one day's extra drives in order; errandTime defaults after work", () => {
+  const s = clone(DEF);   // commute Mon–Thu, home 17:00
+  s.errands = [{ at: ms("2026-12-15T18:00"), km: 20 }, { at: ms("2026-12-15T09:00"), km: 5 }, { at: ms("2026-12-16T10:00"), km: 7 }];
+  assert.deepStrictEqual(errandsOn(s, new Date("2026-12-15T12:00")).map(e => e.km), [5, 20]);
+  assert.deepStrictEqual(errandsOn(s, new Date("2026-12-17T12:00")), []);
+  assert.strictEqual(errandTime(new Date("2026-12-15T00:00"), s), "17:30");   // Tue: commute
+  assert.strictEqual(errandTime(new Date("2026-12-18T00:00"), s), "10:00");   // Fri: home
+});
+
+test("an extra drive tomorrow is planned with the commute and counted only after its time", () => {
+  // Mon 20:00, 40%; Tue commute 07:00–15:00, 78 km, plus 20 km at 15:30
+  const now = new Date("2026-12-14T20:00"), s = soc("2026-12-14T20:00", s => { s.soc = 40; s.depart = "07:00"; s.home = "15:00"; });
+  Object.assign(s, setErrand(s, ms("2026-12-15T15:30"), 20, now));
+  const d = demoData(now), P = plan(buildHours(d.prices, d.weather, s, now).hours, s, now);
+  const errand = P.events.find(e => e.errand);
+  assert.ok(errand && Math.abs(errand.need - 4) < 1e-9);
+  assert.ok(errand.lvlAfter >= 58 * 0.1 - 0.05, errand.lvlAfter);   // reserve kept after the errand
+  assert.deepStrictEqual(["12:00", "15:10", "16:00"].map(t => levelEst(s, new Date(`2026-12-15T${t}`)).km), [39, 78, 98]);
+  const without = setErrand(s, ms("2026-12-15T15:30"), 0, now);
+  assert.ok(!plan(buildHours(d.prices, d.weather, { ...s, ...without }, now).hours, { ...s, ...without }, now).events.some(e => e.errand));
+});
+
+test("an extra drive beyond the horizon is kept and planned once it comes within it", () => {
+  const s = soc("2026-12-14T20:00"), at = ms("2026-12-18T18:00");   // Fri, four days ahead
+  Object.assign(s, setErrand(s, at, 30, new Date("2026-12-14T20:00")));
+  assert.deepStrictEqual(s.errands.map(e => e.at), [at]);
+  const ev = iso => { const n = new Date(iso), d = demoData(n); return plan(buildHours(d.prices, d.weather, s, n).hours, s, n).events.some(e => e.errand); };
+  assert.ok(!ev("2026-12-14T20:00"));
+  assert.ok(ev("2026-12-17T20:00"));
+});
+
+test("an extra drive during work hours and one already past today are accepted", () => {
+  const now = new Date("2026-12-15T20:00"), s = soc("2026-12-15T06:00", s => { s.depart = "07:00"; s.home = "15:00"; });
+  const past = setErrand(s, ms("2026-12-15T12:00"), 10, now);   // while at work, already past
+  assert.ok(past.history.some(e => e.src === "errand" && e.km === 10));
+  const fut = setErrand(s, ms("2026-12-16T12:00"), 10, now), s2 = { ...s, ...fut }, d = demoData(now);
+  const P = plan(buildHours(d.prices, d.weather, s2, now).hours, s2, now);
+  assert.ok(P.events.filter(e => e.check).every(e => e.lvlAfter >= 58 * 0.1 - 0.05));
 });
 
 /* ---------- consumption estimate ---------- */
