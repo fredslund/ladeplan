@@ -331,6 +331,16 @@ a.inl{color:var(--known)}
       <p class="note">Each hour uses the grid tariff for its own date. <span id="tariffNow"></span> Elafgift is temporarily cut to near zero in 2026–2027.</p>
     
   </section>
+  <section class="card set" id="backupCard" aria-labelledby="bkTitle">
+    <h2 class="sh" id="bkTitle">Backup</h2>
+    <p class="note" id="bkNote"></p>
+    <div class="row">
+      <button type="button" class="btn" id="bkSave">Save backup</button>
+      <button type="button" class="btn ghost" id="bkCopy">Copy</button>
+    </div>
+    <p class="note" id="bkMsg" aria-live="polite"></p>
+    <textarea class="csvout" id="bkOut" readonly hidden aria-label="Backup text"></textarea>
+  </section>
   <section class="card set">
     <h2 class="sh">Data &amp; forecast</h2>
       <p class="note" id="modelInfo">The forecast fits a simple model on the last three weeks: price against wind and solar forecasts for West Denmark and North Germany, temperature, hour of day and weekend. It is refitted every time you open the page.</p>
@@ -338,7 +348,7 @@ a.inl{color:var(--known)}
         <button class="btn ghost" id="reload" type="button">Refresh data</button>
         <button class="btn ghost" id="demo" type="button">Show example data</button>
       </div>
-      <p class="note">Data: Elprisen lige nu (Energi Data Service), Open-Meteo. Settings are stored on this device only.</p>
+      <p class="note">Data: Elprisen lige nu (Energi Data Service), Open-Meteo. Everything is stored on this device only; see Backup.</p>
     
   </section>
 </div>
@@ -346,7 +356,7 @@ a.inl{color:var(--known)}
 
 <script type="module">
 import {
-  H, STORE, LIMITS, getPath, setPath, clampSetting, pad, dateKey, DOW, shortDay,
+  H, STORE, backupFile, backupNote, LIMITS, getPath, setPath, clampSetting, pad, dateKey, DOW, shortDay,
   startOfDay, addDays, atTime, hhmm, hm5, dayLabel, SEASON, isTariffWinter, wpow, parsePrices, demoData,
   buildHours, plan, cheapLimit, fmtKr, pct, decide, settingsFrom, kmOn, patternKm, commitFrom, addCharge, notePlanned, logReading, relogKm, levelEst, readingEst, rollLevel, readingQuestion, explainReading, addErrand, setErrand,
   recordHistory, addReading, addLevel, correctDrive, historyCsv, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, tellErrand, errandsOn, errandTime
@@ -1034,6 +1044,32 @@ function renderPlugNote(P, now){
   document.getElementById("plugOk").onclick=()=>takeReading(v);
 }
 
+/* ---------- backup ---------- */
+function renderBackup(){ document.getElementById("bkNote").textContent=backupNote(S, new Date()); }
+function backedUp(now, msg){
+  S.backupAt=now.getTime(); saveSettings(); renderBackup();
+  document.getElementById("bkMsg").textContent=msg; document.getElementById("bkOut").hidden=true;
+}
+function bindBackup(){
+  document.getElementById("bkSave").addEventListener("click", async ()=>{
+    const now=new Date(), { name, text }=backupFile(S, now), file=new File([text], name, { type:"application/json" });
+    // The share sheet where files can be shared (phones), else a download. Cancelling the sheet changes nothing.
+    if (navigator.canShare && navigator.canShare({ files:[file] })){
+      try { await navigator.share({ files:[file], title:"Ladeplan backup" }); backedUp(now, "Backup saved."); return; }
+      catch(e){ if (e.name==="AbortError") return; }
+    }
+    const url=URL.createObjectURL(file), a=document.createElement("a");
+    a.href=url; a.download=name; document.body.append(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url), 1000);
+    backedUp(now, "Backup downloaded.");
+  });
+  document.getElementById("bkCopy").addEventListener("click", async ()=>{
+    const now=new Date(), { text }=backupFile(S, now), out=document.getElementById("bkOut");
+    try { await navigator.clipboard.writeText(text); backedUp(now, "Backup copied. Paste it somewhere safe."); }
+    catch(e){ out.value=text; out.hidden=false; out.select(); document.getElementById("bkMsg").textContent="Couldn't copy; select the text below."; }
+  });
+}
+
 function recompute(){
   const now=new Date();
   // Move a day-old level forward to the estimate (not while dragging, nor with example data)
@@ -1045,7 +1081,7 @@ function recompute(){
     S.history=h.history; S.histAt=h.histAt;
     if (added){ saveSettings(); if (!document.getElementById("logView").hidden) renderLog(); }
   }
-  renderSocUpdate(now); renderCons();
+  renderSocUpdate(now); renderCons(); renderBackup();
   if (!DATA) return;
   const {hours, model}=buildHours(DATA.prices, DATA.weather, S, now);
   MODEL=model;
@@ -1125,7 +1161,7 @@ if (typeof document!=="undefined" && document.getElementById("decision")){
   });
   views();
   document.getElementById("tariffNow").textContent=`Now: ${isTariffWinter(Date.now())?"high":"low"} season.`;
-  bindInputs(); renderHeader(); renderCap(); renderWeek(); renderMonths(); renderCons(); renderTrips(new Date()); load();
+  bindInputs(); bindBackup(); renderBackup(); renderHeader(); renderCap(); renderWeek(); renderMonths(); renderCons(); renderTrips(new Date()); load();
   document.addEventListener("visibilitychange",()=>{ if (document.visibilityState==="visible") load(); });
 }
 </script>
