@@ -2,7 +2,7 @@
 // Usage: TZ=Europe/Copenhagen node tests/plan.test.js
 import fs from "node:fs";
 import assert from "node:assert";
-import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, drivesFor, drivesDone, backupFile, readBackup, backupNote } from "../ladeplan.js";
+import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, drivesFor, drivesDone, backupFile, readBackup, backupNote, undoValid } from "../ladeplan.js";
 
 if (process.env.TZ !== "Europe/Copenhagen") {
   console.error("Run with TZ=Europe/Copenhagen (the app assumes device time = Danish time).");
@@ -1532,6 +1532,18 @@ test("backup: note says when, and nudges from 30 days", () => {
   assert.strictEqual(backupNote(at("2026-12-03T12:00"), now), "Last backup 3 Dec.");
   assert.strictEqual(backupNote(at("2026-11-12T12:00"), now), "Last backup 12 Nov.");
   assert.strictEqual(backupNote(at("2026-11-11T12:00"), now), "Last backup 30 days ago. Save one now?");
+});
+
+test("backup: Undo import is offered for a day, and only while nothing new is recorded", () => {
+  const at = ms("2026-12-11T10:00"), u = { at, raw: null };
+  const s = h => ({ ...clone(DEF), history: h });
+  const old = [{ k: "drive", at: ms("2026-12-10T17:00"), km: 78 }];   // backfilled on load: before the import
+  assert.strictEqual(undoValid(u, s(old), new Date("2026-12-11T20:00")), true);
+  assert.strictEqual(undoValid(u, s(old), new Date("2026-12-12T10:01")), false);           // over a day
+  assert.strictEqual(undoValid(u, s([...old, { k: "level", at: at + 60e3, pct: 55 }]), new Date("2026-12-11T12:00")), false);
+  assert.strictEqual(undoValid(null, s(old), new Date("2026-12-11T12:00")), false);
+  // The app moving a day-old level forward on load isn't something the user added
+  assert.strictEqual(undoValid(u, s([...old, { k: "level", at: at + 2e3, pct: 55, how: "roll" }]), new Date("2026-12-11T12:00")), true);
 });
 
 console.log(failed ? `\n${failed} failed` : "\nall passed");

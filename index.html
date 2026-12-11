@@ -365,7 +365,7 @@ a.inl{color:var(--known)}
 
 <script type="module">
 import {
-  H, STORE, backupFile, backupNote, readBackup, LIMITS, getPath, setPath, clampSetting, pad, dateKey, DOW, shortDay,
+  H, STORE, backupFile, backupNote, readBackup, undoValid, LIMITS, getPath, setPath, clampSetting, pad, dateKey, DOW, shortDay,
   startOfDay, addDays, atTime, hhmm, hm5, dayLabel, SEASON, isTariffWinter, wpow, parsePrices, demoData,
   buildHours, plan, cheapLimit, fmtKr, pct, decide, settingsFrom, kmOn, patternKm, commitFrom, addCharge, notePlanned, logReading, relogKm, levelEst, readingEst, rollLevel, readingQuestion, explainReading, addErrand, setErrand,
   recordHistory, addReading, addLevel, correctDrive, historyCsv, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, tellErrand, errandsOn, errandTime
@@ -1060,7 +1060,7 @@ const UNDO=STORE+".undo";
 const stamp=t=>{ const d=new Date(t); return `${d.getDate()} ${"Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[d.getMonth()]} ${hhmm(t)}`; };
 function undoInfo(){
   let u=null; try { u=JSON.parse(localStorage.getItem(UNDO)); } catch(e){}
-  if (u && Number.isFinite(u.at) && (u.raw===null || typeof u.raw==="string")) return u;
+  if (u && (u.raw===null || typeof u.raw==="string") && undoValid(u, S, new Date())) return u;
   try { localStorage.removeItem(UNDO); } catch(e){}
   return null;
 }
@@ -1096,8 +1096,9 @@ function bindBackup(){
     const now=new Date(), { name, text }=backupFile(S, now), file=new File([text], name, { type:"application/json" });
     // The share sheet where files can be shared (phones), else a download. Cancelling the sheet changes nothing.
     if (navigator.canShare && navigator.canShare({ files:[file] })){
-      try { await navigator.share({ files:[file], title:"Ladeplan backup" }); backedUp(now, "Backup saved."); return; }
-      catch(e){ if (e.name==="AbortError") return; }
+      try { await navigator.share({ files:[file], title:"Ladeplan backup" }); backedUp(now, "Backup saved."); }
+      catch(e){ if (e.name!=="AbortError") document.getElementById("bkMsg").textContent="Couldn't share the backup; try Copy."; }
+      return;
     }
     const url=URL.createObjectURL(file), a=document.createElement("a");
     a.href=url; a.download=name; document.body.append(a); a.click(); a.remove();

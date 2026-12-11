@@ -1032,6 +1032,12 @@ function committed(P, now, s, short, nextDrive, day, when){
 }
 
 /* ---------- backup ---------- */
+// Undo import ({at, raw}) is offered for a day after the import, and only while nothing new has been recorded
+// since (history after `at`, other than a level moved forward by rollLevel()), so it can't throw away data the user has added on the restored state
+function undoValid(u, s, now){
+  if (!u || !Number.isFinite(u.at) || now.getTime()-u.at>DAY) return false;
+  return !(s.history || []).some(e=>e.at>u.at && !(e.k==="level" && e.how==="roll"));
+}
 // A backup is the whole stored state in a small wrapper. Reading one checks it like stored data on load
 // (settingsFrom()), so a restore can't store anything the app wouldn't accept.
 const BACKUP_VERSION = 1;
@@ -1063,5 +1069,5 @@ export {
   H, DEF, STORE, LIMITS, clone, getPath, setPath, clampSetting, migrateTariffs, settingsFrom,
   pad, dateKey, DOW, shortDay, monIdx, atTime, startOfDay, addDays, hhmm, round5, hm5, dayLabel,
   SEASON, consFor, isTariffWinter, tariff, priceParts, totalPrice, wpow, features, fitModel, parsePrices, demoData, setErrand, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor,
-  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, BACKUP_VERSION, backupFile, readBackup, backupNote
+  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, BACKUP_VERSION, backupFile, readBackup, backupNote, undoValid
 };
