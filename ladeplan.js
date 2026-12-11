@@ -173,11 +173,15 @@ function capacity(s){
 // Weights halve every CONS_HALF days back from the newest; the season value for `day` counts as CONS_PRIOR_KM of
 // driving, so a few readings move it only a little.
 const CONS_MIN_KM = 10, CONS_LO = 15, CONS_HI = 60, CONS_N = 20, CONS_DAYS = 45, CONS_HALF = 14, CONS_OUT = 0.40, CONS_PRIOR_KM = 100, CONS_AUTO = 5;
-// Points used over a socLog entry: from the stored levels, or (entries from before they were stored) its kWh at
-// the current capacity. null without a reading.
+// Points used over a socLog entry: from the stored levels; for entries from before they were stored, from the
+// history readings at its start and end (the car's own %), else its kWh at the current capacity (which may differ
+// from the capacity it was logged at). null without a reading.
 function stretchPts(e, s){
   if (e.actKwh==null) return null;
-  return Number.isFinite(e.fromPct) && Number.isFinite(e.readPct) ? r2(e.fromPct-e.readPct) : r2(e.actKwh/capacity(s)*100);
+  if (Number.isFinite(e.fromPct) && Number.isFinite(e.readPct)) return r2(e.fromPct-e.readPct);
+  const pctAt=t=>(s.history || []).find(h=>h.k==="reading" && h.at===t)?.pct;
+  const a=pctAt(e.from), b=pctAt(e.at);
+  return Number.isFinite(a) && Number.isFinite(b) ? r2(a-b) : r2(e.actKwh/capacity(s)*100);
 }
 // Why a socLog entry with a reading can't teach consumption, or null if it can
 function stretchWhy(e, s){
@@ -711,6 +715,11 @@ function addErrand(s, km, at, now){
   for (const e of old) r=setErrand({ ...s, ...r }, e.at, 0, now);
   return setErrand({ ...s, ...r }, at-1, km, now);
 }
+// An extra drive told with a low reading (addErrand()), counted in that reading's km and predicted energy too
+function tellErrand(s, km, at, now){
+  const r=addErrand(s, km, at, now);
+  return { ...r, socLog:relogKm(s.socLog, { ...s, ...r }) };
+}
 // After a km correction for a day: its drive entry (if recorded) takes the new distance.
 function correctDrive(history, key, s){
   return history.map(e=>e.k==="drive" && e.date===key && e.src!=="errand" ? {...driveEntry(new Date(key+"T12:00"), s), at:e.at, dep:e.dep} : e);
@@ -975,5 +984,5 @@ export {
   H, DEF, STORE, LIMITS, clone, getPath, setPath, clampSetting, migrateTariffs, settingsFrom,
   pad, dateKey, DOW, shortDay, monIdx, atTime, startOfDay, addDays, hhmm, round5, hm5, dayLabel,
   SEASON, consFor, isTariffWinter, tariff, priceParts, totalPrice, wpow, features, fitModel, parsePrices, demoData, setErrand, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor,
-  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp, consEstimate, stretchPts
+  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp, consEstimate, stretchPts, tellErrand
 };

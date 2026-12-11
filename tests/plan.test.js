@@ -2,7 +2,7 @@
 // Usage: TZ=Europe/Copenhagen node tests/plan.test.js
 import fs from "node:fs";
 import assert from "node:assert";
-import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts } from "../ladeplan.js";
+import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts, tellErrand } from "../ladeplan.js";
 
 if (process.env.TZ !== "Europe/Copenhagen") {
   console.error("Run with TZ=Europe/Copenhagen (the app assumes device time = Danish time).");
@@ -1325,6 +1325,21 @@ test("history keeps the consumption used, rounded to 0.1", () => {
   const s = { ...cS(SIX), soc: 80, socAt: T0 + 6 * DAYMS + 3600e3 }, h = recordHistory(s, new Date(T0 + 8 * DAYMS));
   const d = h.history.find(e => e.k === "drive");
   assert.ok(d && d.cons === Math.round(d.cons * 10) / 10 && d.cons < 20, d && d.cons);
+});
+
+test("an old entry takes its levels from the history readings, not today's capacity", () => {
+  // Logged at 58 kWh (29 points = 16.82 kWh); capacity is 48 kWh now
+  const old = { ...st(0, 78, 80, 51), actKwh: 16.82 }; delete old.fromPct; delete old.readPct;
+  const history = [{ k: "reading", at: old.from, pct: 80 }, { k: "reading", at: old.at, pct: 51 }];
+  assert.strictEqual(stretchPts(old, cS([old], { battery: 48, history })), 29);
+  assert.strictEqual(stretchPts(old, cS([old], { battery: 48, history: history.slice(1) })), 35.04);   // no start: capacity
+});
+
+test("an extra drive told with a low reading is counted in that reading's km", () => {
+  const s = hist("2026-10-19T06:00"), r = readAt(s, "2026-10-19T18:00", 40);   // 40 points: 78 km + an errand
+  const x = tellErrand({ ...s, socLog: r.log, history: r.history }, 20, r.reading.at, new Date("2026-10-19T18:01"));
+  assert.strictEqual(x.socLog[0].km, 98);
+  assert.ok(x.errands.some(e => e.km === 20));
 });
 
 console.log(failed ? `\n${failed} failed` : "\nall passed");

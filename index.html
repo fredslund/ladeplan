@@ -346,7 +346,7 @@ import {
   H, STORE, LIMITS, getPath, setPath, clampSetting, pad, dateKey, DOW, shortDay,
   startOfDay, addDays, atTime, hhmm, hm5, dayLabel, SEASON, isTariffWinter, wpow, parsePrices, demoData,
   buildHours, plan, cheapLimit, fmtKr, pct, decide, settingsFrom, kmOn, patternKm, commitFrom, addCharge, notePlanned, logReading, relogKm, levelEst, readingEst, rollLevel, readingQuestion, explainReading, addErrand, setErrand,
-  recordHistory, addReading, addLevel, correctDrive, historyCsv, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate
+  recordHistory, addReading, addLevel, correctDrive, historyCsv, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, tellErrand
 } from "./ladeplan.js";
 
 /* ---------- storage ---------- */
@@ -504,7 +504,7 @@ function renderSocUpdate(now){
     const errand=document.getElementById("socErrand");
     if (errand) errand.onchange=()=>{
       if (errand.value.trim()==="" || !isFinite(Number(errand.value))) return;
-      applyChange(addErrand(S, Math.max(0, Math.round(Number(errand.value))), ASK.at, new Date()));
+      applyChange(tellErrand(S, Math.max(0, Math.round(Number(errand.value))), ASK.at, new Date()));
       answer("drove");
       if (!document.getElementById("logView").hidden) renderLog();
     };
