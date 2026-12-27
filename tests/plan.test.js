@@ -2,7 +2,7 @@
 // Usage: TZ=Europe/Copenhagen node tests/plan.test.js
 import fs from "node:fs";
 import assert from "node:assert";
-import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, drivesFor, drivesDone, backupFile, readBackup, backupNote, undoValid, costHistory, costDays } from "../ladeplan.js";
+import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, drivesFor, drivesDone, backupFile, readBackup, backupNote, undoValid, costHistory, costDays, monthStats } from "../ladeplan.js";
 
 if (process.env.TZ !== "Europe/Copenhagen") {
   console.error("Run with TZ=Europe/Copenhagen (the app assumes device time = Danish time).");
@@ -1606,6 +1606,28 @@ test("cost: dropped when a session's times change, checked on load, in the CSV",
   assert.strictEqual(ok.cost, 22); assert.ok(!("cost" in bad) && !("grid" in bad));
   const csv = historyCsv(s.history).split("\n");
   assert.ok(csv[0].endsWith(",note,grid_kwh,cost_kr,cost_on_arrival_kr")); assert.ok(csv[1].endsWith(",assumed,22,22,60"));
+});
+test("stats: a month's cost, cost per 100 km and saving", () => {
+  const h = [drv("2026-12-01T17:00"), chg("2026-12-02T00:00", "2026-12-02T02:00", { grid: 22, cost: 22, costHome: 60 }),
+    chg("2026-12-03T00:00", "2026-12-03T01:00", { grid: 11, cost: 22, costHome: null, chosen: true }), chg("2026-12-04T00:00", "2026-12-04T01:00")];
+  const [m, prev] = monthStats(h, new Date("2026-12-27T12:00"));
+  assert.strictEqual(m.key, "2026-12"); assert.strictEqual(m.km, 78);
+  assert.deepStrictEqual([m.n, m.assumed, m.short, m.noPrice], [2, 1, 0, 1]);
+  near(m.grid, 33); near(m.cost, 44); near(m.krPerKwh, 44 / 33); near(m.saved, 38);
+  near(m.per100, 44 / 29.7 * 15.6 / 78 * 100);
+  assert.deepStrictEqual([prev.key, prev.km, prev.n, prev.krPerKwh, prev.per100, prev.saved], ["2026-11", 0, 0, null, null, null]);
+});
+test("stats: charging that didn't run fully is left out, back to the reading before", () => {
+  const c = { grid: 11, cost: 10, costHome: 30 }, rd = (at, cause) => ({ k: "reading", at: ms(at), pct: 50, ...(cause ? { cause } : {}) });
+  const h = [chg("2026-12-01T00:00", "2026-12-01T01:00", c), rd("2026-12-01T08:00"), chg("2026-12-02T00:00", "2026-12-02T01:00", c),
+    rd("2026-12-02T08:00", "charging-short"), chg("2026-12-03T00:00", "2026-12-03T01:00", c)];
+  const [m] = monthStats(h, new Date("2026-12-27T12:00"));
+  assert.deepStrictEqual([m.n, m.short, m.noPrice], [2, 1, 0]); near(m.cost, 20);
+});
+test("stats: a session belongs to the month it starts in, also over New Year", () => {
+  const h = [chg("2026-12-31T23:00", "2027-01-01T02:00", { grid: 33, cost: 30, costHome: null })];
+  const [jan, dec] = monthStats(h, new Date("2027-01-01T12:00"));
+  assert.deepStrictEqual([jan.key, jan.n, dec.key, dec.n], ["2027-01", 0, "2026-12", 1]);
 });
 
 console.log(failed ? `\n${failed} failed` : "\nall passed");

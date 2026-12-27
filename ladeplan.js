@@ -815,6 +815,29 @@ function costDays(history){
     if (a!=null) for (const [t] of hourShares(a, a+e.end-e.at)) days.add(startOfDay(new Date(t)).getTime());
   return [...days].sort((a,b)=>a-b).map(t=>new Date(t));
 }
+// This month and the previous one: { key, km, n, assumed, grid, cost, krPerKwh, per100, saved, short, noPrice }.
+// n sessions counted (assumed: not chosen by the user), with their grid kWh and kr; saved: kr less than charging on
+// arrival, over the sessions that can be compared. Left out: short (a reading said the charging since the reading
+// before didn't run fully) and noPrice. per100 prices the energy driven, not charged, so a change in battery level
+// over the month doesn't distort it. A session belongs to the month it starts in.
+function monthStats(history, now){
+  const notRun=[]; let prev=-Infinity;
+  for (const h of history) if (h.k==="reading"){ if (h.cause==="charging-short") notRun.push([prev, h.at]); prev=h.at; }
+  const sum=(xs, f)=>xs.reduce((a,x)=>a+f(x), 0);
+  return [0,1].map(back=>{
+    const key=dateKey(new Date(now.getFullYear(), now.getMonth()-back, 1)).slice(0,7);
+    const own=history.filter(h=>dateKey(new Date(h.at)).slice(0,7)===key);
+    const drives=own.filter(h=>h.k==="drive" && h.km>0), km=sum(drives, d=>d.km);
+    const all=own.filter(h=>h.k==="charge"), ran=all.filter(c=>!notRun.some(([a,b])=>c.at<b && c.end>a));
+    const paid=ran.filter(c=>c.cost!=null), cmp=paid.filter(c=>c.costHome!=null);
+    const grid=sum(paid, c=>c.grid), cost=sum(paid, c=>c.cost);
+    return { key, km, n:paid.length, assumed:paid.filter(c=>!c.chosen).length, grid, cost,
+      krPerKwh: paid.length ? cost/grid : null,
+      per100: paid.length && km>0 ? cost/sum(paid, c=>c.kwh)*sum(drives, d=>d.kwh)/km*100 : null,
+      saved: cmp.length ? sum(cmp, c=>c.costHome-c.cost) : null,
+      short:all.length-ran.length, noPrice:ran.length-paid.length };
+  });
+}
 // One row per entry, for checking in a spreadsheet.
 function historyCsv(history, s=null){
   const ts=t=>`${dateKey(new Date(t))} ${hhmm(t)}`;
@@ -1109,5 +1132,5 @@ export {
   H, DEF, STORE, LIMITS, clone, getPath, setPath, clampSetting, migrateTariffs, settingsFrom,
   pad, dateKey, DOW, shortDay, monIdx, atTime, startOfDay, addDays, hhmm, round5, hm5, dayLabel,
   SEASON, consFor, isTariffWinter, tariff, priceParts, totalPrice, wpow, features, fitModel, parsePrices, demoData, setErrand, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor,
-  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, BACKUP_VERSION, backupFile, readBackup, backupNote, undoValid, costHistory, costDays
+  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, BACKUP_VERSION, backupFile, readBackup, backupNote, undoValid, costHistory, costDays, monthStats
 };
