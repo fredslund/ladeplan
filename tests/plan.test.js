@@ -1730,6 +1730,20 @@ test("efficiency: longer history is kept without changing the estimates", () => 
   assert.strictEqual(stored({ charges }).charges.length, 60);
   assert.strictEqual(capEstimate(eS([], { charges })).B, capEstimate(eS([], { charges: charges.slice(-50) })).B);
 });
+test("efficiency: a wrong reading doesn't move the to work/home conversion", () => {
+  const legs = ["01", "02", "03"].flatMap(d => [er(`2026-12-${d}`, "out", 12, { temp: 10 }), er(`2026-12-${d}`, "back", 16, { temp: 2 })]);
+  for (const [leg, pts] of [["back", 30], ["back", 28], ["back", 4], ["out", 28], ["out", 4]]) {
+    const e = effStats(eS([...legs, er("2026-12-04", leg, pts, { temp: 5 })]), nowE);
+    assert.strictEqual(e.nDrives, 6, `${leg} ${pts}`);
+    for (const d of e.dots) close(d.rate, 28 / 78 * 100);
+  }
+});
+test("efficiency: says whether drives to work and home were converted", () => {
+  const home = d => er(`2026-12-0${d}`, "back", 16), out = d => er(`2026-12-0${d}`, "out", 12);
+  assert.strictEqual(effStats(eS([1, 2, 3].flatMap(d => [home(d), out(d)])), nowE).legs, "converted");
+  assert.strictEqual(effStats(eS([home(1), home(2), home(3), out(1), out(2)]), nowE).legs, "raw");
+  assert.strictEqual(effStats(eS([er("2026-12-01", "day", 30)]), nowE).legs, null);
+});
 function dateKeyOf(i) { const d = new Date("2026-10-10T12:00"); d.setDate(d.getDate() + i); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
 
 console.log(failed ? `\n${failed} failed` : "\nall passed");

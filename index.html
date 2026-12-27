@@ -164,11 +164,14 @@ a.inl{color:var(--known)}
 .stat h3{font-size:14px;margin:0 0 2px}
 .stat p{margin:2px 0}
 .sh+.stat{border-top:0}
+.more{margin:4px 0 10px}
+.more summary{padding:8px 12px;cursor:pointer}
+.more .lrow{margin:0 12px}
 .effbig{font:500 19px var(--sans);margin:2px 0}
 #effCard p{margin:2px 0}
 #effCard .lrow{grid-template-columns:1fr auto}
 .effchart{margin-top:10px;border-radius:6px}
-.effchart svg{display:block;width:100%;max-width:520px;height:auto}
+.effchart svg{touch-action:pan-y;display:block;width:100%;max-width:520px;height:auto}
 .effread{min-height:1.5em}
 .lrow .when{font:500 13px var(--mono);color:var(--muted)}
 .lrow .what small{display:block;color:var(--muted);font-size:12.5px}
@@ -980,12 +983,15 @@ function renderCons(){
 }
 // History: the readings after drives that consEstimate() learns from, and why any are left out
 const LEG={ day:"round trip", out:"to work", back:"home", errand:"extra drive", mixed:"several drives" };
+// The newest rows of a long list, the rest folded away
+const LIST_N=15;
+const fold=rows=>rows.slice(0,LIST_N).join("")+(rows.length>LIST_N ? `<details class="more"><summary class="linkbtn">Show ${rows.length-LIST_N} older</summary>${rows.slice(LIST_N).join("")}</details>` : "");
 function renderConsLog(){
   const box=document.getElementById("consCard"), e=consEstimate(S, new Date());
   const day=t=>{ const d=new Date(t); return `${DOW[d.getDay()]} ${d.getDate()}/${d.getMonth()+1}`; };
-  const rows=[...e.rows].reverse().map(r=>`<div class="lrow"><span class="when">${day(r.at)}</span><span class="what">${Math.round(r.km)} km · ${Math.round(r.pts)} points<small>${r.rate==null ? "" : `${Math.round(r.rate)}% per 100 km · `}${LEG[r.leg]||r.leg}${r.why?` · left out: ${r.why}`:""}</small></span><span class="val"></span></div>`).join("");
+  const rows=[...e.rows].reverse().map(r=>`<div class="lrow"><span class="when">${day(r.at)}</span><span class="what">${Math.round(r.km)} km · ${Math.round(r.pts)} points<small>${r.rate==null ? "" : `${Math.round(r.rate)}% per 100 km · `}${LEG[r.leg]||r.leg}${r.why?` · left out: ${r.why}`:""}</small></span><span class="val"></span></div>`);
   box.innerHTML=`<h2 class="sh" id="consTitle">Drives for consumption</h2>
-    <p class="note">${e.n ? `${consText(e)} from ${e.n} drive${e.n>1?"s":""}${e.active?", in use":""}.` : "Readings after drives appear here once you set the level from the car."}</p>${rows}`;
+    <p class="note">${e.n ? `${consText(e)} from ${e.n} drive${e.n>1?"s":""}${e.active?", in use":""}.` : "Readings after drives appear here once you set the level from the car."}</p>${fold(rows)}`;
 }
 
 // History: logged charging sessions for the capacity estimate. LC: the Log charge form ({ at, date, from, to, kwh,
@@ -994,7 +1000,7 @@ let LC=null;
 function renderCharges(){
   const box=document.getElementById("chargeCard"), e=capEstimate(S), $=id=>document.getElementById(id);
   const day=t=>{ const d=new Date(t); return `${DOW[d.getDay()]} ${d.getDate()}/${d.getMonth()+1}`; };
-  const rows=[...e.rows].reverse().map(r=>`<div class="lrow"><span class="when">${day(r.at)}</span><span class="what">${Math.round(r.from)}% → ${Math.round(r.to)}% · ${r.kwh} kWh<small>${r.k==null ? "No gain" : `${r.k.toFixed(3)} kWh per point · ${r.B.toFixed(1)} kWh`}${r.estStart?" · start estimated":""}${r.preheat?" · pre-heated":""}${r.why?` · left out: ${r.why}`:""}</small></span><span class="val"><button type="button" class="linkbtn" data-at="${r.at}" aria-label="Remove charge ${day(r.at)}">Remove</button></span></div>`).join("");
+  const rows=[...e.rows].reverse().map(r=>`<div class="lrow"><span class="when">${day(r.at)}</span><span class="what">${Math.round(r.from)}% → ${Math.round(r.to)}% · ${r.kwh} kWh<small>${r.k==null ? "No gain" : `${r.k.toFixed(3)} kWh per point · ${r.B.toFixed(1)} kWh`}${r.estStart?" · start estimated":""}${r.preheat?" · pre-heated":""}${r.why?` · left out: ${r.why}`:""}</small></span><span class="val"><button type="button" class="linkbtn" data-at="${r.at}" aria-label="Remove charge ${day(r.at)}">Remove</button></span></div>`);
   const form=!LC ? `<div class="row"><button type="button" class="btn ghost" id="lcOpen">Log charge</button></div>`
     : `<div class="socup">
       <div class="grid2"><label class="field"><span>Ended</span><input type="date" id="lcDate" value="${LC.date}"></label>
@@ -1007,9 +1013,9 @@ function renderCharges(){
       <div class="row"><button type="button" class="btn" id="lcSave">Save</button><button type="button" class="linkbtn" id="lcCancel">Cancel</button></div></div>`;
   box.innerHTML=`<h2 class="sh" id="chargeTitle">Charging sessions</h2>
     <p class="note">${e.n ? `Estimated usable capacity: ${capText(e)}${e.active?", in use":""}.` : "Log the wallbox's kWh for a charge of 20 points or more to estimate the usable capacity."} Logging the same charge again replaces it.</p>
-    ${rows}${form}`;
+    ${fold(rows)}${form}`;
   for (const b of box.querySelectorAll("[data-at]")) b.onclick=()=>{
-    S.charges=S.charges.filter(c=>c.at!==Number(b.dataset.at)); saveSettings(); renderCharges(); renderCap(); recompute();
+    S.charges=S.charges.filter(c=>c.at!==Number(b.dataset.at)); saveSettings(); renderCharges(); renderEff(new Date()); renderCap(); recompute();
   };
   if (!LC){ $("lcOpen").onclick=()=>{ const d=chargeDraft(S, new Date()); LC={ ...d, date:dateKey(new Date(d.at)), kwh:"", preheat:false }; renderCharges(); $("lcKwh").focus(); }; return; }
   const close=()=>{ LC=null; renderCharges(); $("lcOpen").focus(); };
@@ -1028,7 +1034,7 @@ function renderCharges(){
     // The drafted charge keeps its time, so logging it again replaces it; another date is logged at noon
     const at=dateKey(new Date(LC.at))===LC.date ? LC.at : new Date(LC.date+"T12:00").getTime();
     S.charges=logCharge(S.charges, { at, from, to, kwh, estStart:LC.estStart, preheat:LC.preheat });
-    saveSettings(); renderCap(); recompute(); close();
+    saveSettings(); renderEff(new Date()); renderCap(); recompute(); close();
   };
 }
 
@@ -1082,8 +1088,10 @@ function renderEff(now){
   const top=e.rate==null ? "" : (e.wall!=null ? `<p class="effbig">${e.wall.toFixed(1).replace(".",",")} kWh from the wall per 100 km</p>` : "")
     +`<p>${n0(e.rate)} battery points per 100 km · about ${Math.round(e.range/10)*10} km on a full battery</p>`
     +`<p class="note">From ${drives(e.nDrives)} in the last 60 days${e.wall!=null ? ` and ${e.nCharges} charge${e.nCharges===1?"":"s"}` : ""}.</p>`;
-  box.innerHTML=`<h2 class="sh" id="effTitle">Efficiency</h2>${top}${rows.join("")}${chart ? `<div class="effchart" id="effChart" tabindex="0"></div><p class="note effread" id="effRead" aria-live="polite"></p>` : ""}`
-    +(chart || e.bands.length ? `<p class="note">Temperature is the weather in West Denmark, not measured by the car. Drives to work and home are counted as a whole day's average.</p>` : "");
+  box.innerHTML=`<h2 class="sh" id="effTitle">Efficiency</h2>${top}${rows.join("")}${chart ? `<div class="effchart" id="effChart" tabindex="0" role="group" aria-label="Consumption against temperature. Use the arrow keys to read each drive."></div><p class="note effread" id="effRead" aria-live="polite"></p>` : ""}`
+    +(chart || e.bands.length ? `<p class="note">Temperature is the weather in West Denmark, not measured by the car.</p>` : "")
+    +(e.legs==="converted" ? `<p class="note">Except under To work and Home, those drives are counted as a whole day's average.</p>`
+      : e.legs==="raw" ? `<p class="note">Drives to work and home count as they are until there are 3 readings each way, so the figures lean towards the one read most.</p>` : "");
   if (chart) effChart(document.getElementById("effChart"), e.dots);
 }
 // One dot per measured drive: points per 100 km (up) against temperature (across), with a readout below

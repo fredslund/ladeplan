@@ -643,21 +643,23 @@ function driveTemp(s, from, to, weather){
 const EFF_DAYS = 60, EFF_TOP = 3, EFF_MIN = 2, EFF_LEGS = 3;
 function measuredDrives(s){
   const all=(s.socLog || []).filter(e=>e.actKwh!=null).map(e=>({ e, pts:stretchPts(e, s), toDay:1 }));
-  const rate=rs=>rs.reduce((a,r)=>a+r.pts, 0)/rs.reduce((a,r)=>a+r.e.km, 0)*100;
+  // The median, so a wrong reading that happens to fit the wide band doesn't move the conversion
+  const mid=rs=>{ const v=rs.map(r=>r.pts/r.e.km*100).sort((a,b)=>a-b), m=v.length/2; return v.length%2 ? v[Math.floor(m)] : (v[m-1]+v[m])/2; };
   // Legs of a plain commute day, in a band wide enough for either side of the split
   const lo=2*SPLIT_MIN, hi=2*SPLIT_MAX;
   const plain=leg=>all.filter(r=>r.e.leg===leg && Math.abs(r.e.km-s.kmOneWay)<0.5 && (!stretchWhy(r.e, s, 1/lo) || !stretchWhy(r.e, s, 1/hi)));
   const outs=plain("out"), backs=plain("back");
   if (outs.length>=EFF_LEGS && backs.length>=EFF_LEGS){
-    const o=rate(outs), b=rate(backs), k=x=>Math.min(1/lo, Math.max(1/hi, (o+b)/2/x));
+    const o=mid(outs), b=mid(backs), k=x=>Math.min(1/lo, Math.max(1/hi, (o+b)/2/x));
+    for (const r of all) if (r.e.leg==="out" || r.e.leg==="back") r.converted=true;
     for (const r of all) r.toDay = r.e.leg==="out" ? k(o) : r.e.leg==="back" ? k(b) : 1;
   }
   return all.filter(r=>!stretchWhy(r.e, s, r.toDay)).map(r=>({ ...r, plain:outs.includes(r) || backs.includes(r) }));
 }
-// { rate, wall, range, nDrives, k, nCharges, out, home, bands, dots }: points and wallbox kWh per 100 km and km on a
+// { rate, wall, range, nDrives, k, nCharges, out, home, legs, bands, dots }: points and wallbox kWh per 100 km and km on a
 // full battery over the last EFF_DAYS (null with under EFF_TOP drives; wall also without a usable charge); k: wallbox
 // kWh per point (capEstimate()), so wall depends on neither the capacity nor the efficiency setting; the drives to
-// work and home { rate, n }; by temperature [{ label, rate, n }]; and one dot { at, temp, rate } per drive.
+// work and home { rate, n }; legs: whether those were "converted" to a whole day or are "raw" (null: none); by temperature [{ label, rate, n }]; and one dot { at, temp, rate } per drive.
 function effStats(s, now){
   const ds=measuredDrives(s), sum=(xs, f)=>xs.reduce((a,x)=>a+f(x), 0);
   const day=rs=>sum(rs, r=>r.pts*r.toDay)/sum(rs, r=>r.e.km)*100;
@@ -668,7 +670,8 @@ function effStats(s, now){
   const bands=[["Below 5°", t=>t<5], ["5–15°", t=>t>=5 && t<=15], ["Above 15°", t=>t>15]]
     .map(([label, f])=>{ const rs=warm.filter(r=>f(r.e.temp)); return { label, n:rs.length, rate:rs.length ? day(rs) : null }; }).filter(b=>b.n>=EFF_MIN);
   return { rate, wall:rate!=null && cap.k!=null ? rate*cap.k : null, range:rate!=null ? 1e4/rate : null, nDrives:recent.length,
-    k:cap.k, nCharges:cap.n, out:leg("out"), home:leg("back"), bands, dots:warm.map(r=>({ at:r.e.at, temp:r.e.temp, rate:r.pts*r.toDay/r.e.km*100 })) };
+    k:cap.k, nCharges:cap.n, out:leg("out"), home:leg("back"),
+    legs:ds.some(r=>r.converted) ? "converted" : ds.some(r=>r.e.leg==="out" || r.e.leg==="back") ? "raw" : null, bands, dots:warm.map(r=>({ at:r.e.at, temp:r.e.temp, rate:r.pts*r.toDay/r.e.km*100 })) };
 }
 // The hours driven in each measured drive without a temperature, from the history (so a later change of the weekly
 // pattern doesn't matter): Map(reading at -> [UTC hour ms]), same hours as driveTemp()
