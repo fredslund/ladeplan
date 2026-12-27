@@ -160,6 +160,10 @@ a.inl{color:var(--known)}
 .lday .sh{font-size:15px;margin:0 0 4px}
 .lrow{display:grid;grid-template-columns:7.4em 1fr auto;gap:10px;padding:7px 0;border-top:1px solid var(--line);align-items:baseline;font-variant-numeric:tabular-nums}
 .lday .sh+.lrow{border-top:0}
+.stat{padding:8px 0;border-top:1px solid var(--line);font-size:14px;font-variant-numeric:tabular-nums}
+.stat h3{font-size:14px;margin:0 0 2px}
+.stat p{margin:2px 0}
+.sh+.stat{border-top:0}
 .lrow .when{font:500 13px var(--mono);color:var(--muted)}
 .lrow .what small{display:block;color:var(--muted);font-size:12.5px}
 .lrow .val{font:500 13.5px var(--mono);text-align:right;white-space:nowrap}
@@ -256,6 +260,7 @@ a.inl{color:var(--known)}
     <a href="#" class="btn ghost close">Done</a>
   </header>
   <p class="note">What the app assumes happened, for checking against the car. Drives follow your schedule and km corrections; charging is what the plan showed (assumed) or what you chose; readings are levels you set from the car. Kept for 120 days.</p>
+  <section class="card lday" id="statsCard" aria-labelledby="statsTitle" hidden></section>
   <section class="card lday" id="chargeCard" aria-labelledby="chargeTitle"></section>
   <section class="card lday" id="consCard" aria-labelledby="consTitle"></section>
   <div id="logList" class="view"></div>
@@ -368,7 +373,8 @@ import {
   H, STORE, backupFile, backupNote, readBackup, undoValid, LIMITS, getPath, setPath, clampSetting, pad, dateKey, DOW, shortDay,
   startOfDay, addDays, atTime, hhmm, hm5, dayLabel, SEASON, isTariffWinter, wpow, parsePrices, demoData,
   buildHours, plan, cheapLimit, fmtKr, pct, decide, settingsFrom, kmOn, patternKm, commitFrom, addCharge, notePlanned, logReading, relogKm, levelEst, readingEst, rollLevel, readingQuestion, explainReading, addErrand, setErrand,
-  recordHistory, addReading, addLevel, correctDrive, historyCsv, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, tellErrand, errandsOn, errandTime
+  recordHistory, addReading, addLevel, correctDrive, historyCsv, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, tellErrand, errandsOn, errandTime,
+  costHistory, costDays, monthStats
 } from "./ladeplan.js";
 
 /* ---------- storage ---------- */
@@ -379,17 +385,18 @@ function saveSettings(){ if (RELOADING) return; try { localStorage.setItem(STORE
 
 /* ---------- data fetch ---------- */
 const POINTS = [[55.5,8.3],[56.9,8.5],[55.8,7.0],[54.4,9.0],[53.6,10.0]]; // DK west coast, Thy, North Sea, N Germany
+async function fetchDay(d, area, today){
+  const url=`https://www.elprisenligenu.dk/api/v1/prices/${d.getFullYear()}/${pad(d.getMonth()+1)}-${pad(d.getDate())}_${area}.json`;
+  // Future days 404 until published (~13:00) and the 404 is cacheable for hours, so bypass the cache for them.
+  const r=await fetch(url, d>today ? {cache:"no-store"} : {});
+  if (r.status===404) return null;
+  if (!r.ok) throw new Error("Price server answered "+r.status);
+  return r.json();
+}
 async function fetchPrices(area, now){
   const today=startOfDay(now), days=[];
   for (let i=-22;i<=2;i++) days.push(addDays(today,i));
-  const got=await Promise.all(days.map(async (d,i)=>{
-    const url=`https://www.elprisenligenu.dk/api/v1/prices/${d.getFullYear()}/${pad(d.getMonth()+1)}-${pad(d.getDate())}_${area}.json`;
-    // Future days 404 until published (~13:00) and the 404 is cacheable for hours, so bypass the cache for them.
-    const r=await fetch(url, d>today ? {cache:"no-store"} : {});
-    if (r.status===404) return null;
-    if (!r.ok) throw new Error("Price server answered "+r.status);
-    return r.json();
-  }));
+  const got=await Promise.all(days.map(d=>fetchDay(d, area, today)));
   if (!got[22]) throw new Error("No prices for today yet");
   return parsePrices(got);
 }
@@ -938,7 +945,7 @@ function bindInputs(){
   });
   document.getElementById("capUse").addEventListener("change", e=>{ S.useEstCap=e.target.checked; saveSettings(); renderCap(); recompute(); });
   document.getElementById("consUse").addEventListener("change", e=>{ S.useEstCons=e.target.checked; saveSettings(); recompute(); });
-  document.getElementById("reload").addEventListener("click",()=>{ DEMO=false; load(); });
+  document.getElementById("reload").addEventListener("click",()=>{ if (DEMO) DATA=null; DEMO=false; load(); });   // example prices must not cost real sessions
   document.getElementById("demo").addEventListener("click",()=>{ DEMO=true; load(); });
 }
 
@@ -1018,10 +1025,46 @@ function renderCharges(){
   };
 }
 
+// Store the cost of the charging sessions that have none yet, where `prices` covers them
+function storeCosts(prices){
+  const h=costHistory(S.history, prices, S);
+  if (h===S.history) return;
+  S.history=h; saveSettings();
+  if (!document.getElementById("logView").hidden) renderStats(new Date());   // not the forms, which may be in use
+}
+// On opening History: fetch the past days that sessions without a cost need (older than the prices loaded, or
+// missed while offline). A day that fails is tried again next time.
+let COSTING=false;
+async function fillCosts(){
+  const days=DEMO || COSTING ? [] : costDays(S.history); if (!days.length) return;
+  COSTING=true;
+  try {
+    const area=S.area, today=startOfDay(new Date());
+    const got=await Promise.allSettled(days.map(d=>fetchDay(d, area, today)));
+    if (!DEMO && S.area===area) storeCosts(parsePrices(got.map(g=>g.status==="fulfilled" ? g.value : null)));
+  } finally { COSTING=false; }
+}
+// Cost and savings, this month and the previous one (monthStats())
+function renderStats(now){
+  const box=document.getElementById("statsCard"), n0=v=>String(Math.round(v)).replace("-","−"), sess=n=>`${n} session${n===1?"":"s"}`;
+  const months=DEMO ? [] : monthStats(S.history, now).map((m,i)=>({ ...m, i })).filter(m=>m.km || m.n || m.short || m.noPrice);
+  box.hidden=!months.length;
+  box.innerHTML=!months.length ? "" : `<h2 class="sh" id="statsTitle">Cost and savings</h2>`+months.map(m=>{
+    const name=new Date(m.key+"-01T12:00").toLocaleDateString("en-GB", { month:"long" })+(m.i===0 ? " so far" : "");
+    const save=m.saved==null ? 0 : Math.round(m.saved);
+    const lines=[`${n0(m.km)} km`+(m.n ? ` · ${n0(m.grid)} kWh from the grid · ${n0(m.cost)} kr` : ""),
+      m.n && `${fmtKr(m.krPerKwh)} kr/kWh`+(m.per100!=null ? ` · ${n0(m.per100)} kr per 100 km` : ""),
+      m.saved!=null && (save>0 ? `Saved ${save} kr compared with charging on arrival` : save<0 ? `Cost ${-save} kr more than charging on arrival` : "Same cost as charging on arrival")];
+    const notes=[m.assumed>m.n/2 ? "Mostly assumed from the plan." : m.assumed>0 && `${m.assumed} of ${sess(m.n)} assumed from the plan.`,
+      m.short>0 && `${sess(m.short)} left out (didn't run fully).`, m.noPrice>0 && `${sess(m.noPrice)} without a price.`].filter(Boolean).join(" ");
+    return `<div class="stat"><h3>${name}</h3>${lines.filter(Boolean).map(l=>`<p>${l}</p>`).join("")}${notes ? `<p class="note">${notes}</p>` : ""}</div>`;
+  }).join("");
+}
+
 // History view: days newest first, entries in order within a day
 const CAUSE={ drove:"Distance corrected", "charging-short":"Charging didn't run fully", "charged-elsewhere":"Charged extra", ok:"Just off" };
 function renderLog(){
-  renderCharges(); renderConsLog();
+  renderStats(new Date()); renderCharges(); renderConsLog();
   const list=document.getElementById("logList"), now=new Date();
   if (!S.history.length){ list.innerHTML=`<p class="note">Nothing yet. Drives and charging appear here once they have happened.</p>`; return; }
   const kwh=(v, sign)=>`${v<0?"−":sign?"+":""}${Math.abs(v).toFixed(1)} kWh`;
@@ -1137,6 +1180,7 @@ function recompute(){
   }
   renderSocUpdate(now); renderCons(); renderBackup();
   if (!DATA) return;
+  if (!DEMO) storeCosts(DATA.prices);
   const {hours, model}=buildHours(DATA.prices, DATA.weather, S, now);
   MODEL=model;
   // While a level is being set, it is the level now (no drives since to subtract)
@@ -1193,7 +1237,7 @@ if (typeof document!=="undefined" && document.getElementById("decision")){
     document.getElementById("mainView").hidden=!!page;
     for (const [h,[view]] of Object.entries(PAGES)) document.getElementById(view).hidden=h!==location.hash;
     window.scrollTo(0,0);
-    if (location.hash==="#log") renderLog();
+    if (location.hash==="#log"){ renderLog(); fillCosts(); }
     if (page){ opener=page[2]; document.getElementById(page[1]).focus({preventScroll:true}); }
   };
   const onNav=()=>{ views(); if (!PAGES[location.hash]) document.getElementById(opener).focus({preventScroll:true}); };
