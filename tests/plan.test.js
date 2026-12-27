@@ -2,7 +2,7 @@
 // Usage: TZ=Europe/Copenhagen node tests/plan.test.js
 import fs from "node:fs";
 import assert from "node:assert";
-import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, drivesFor, drivesDone, backupFile, readBackup, backupNote, undoValid } from "../ladeplan.js";
+import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, drivesFor, drivesDone, backupFile, readBackup, backupNote, undoValid, costHistory, costDays } from "../ladeplan.js";
 
 if (process.env.TZ !== "Europe/Copenhagen") {
   console.error("Run with TZ=Europe/Copenhagen (the app assumes device time = Danish time).");
@@ -885,17 +885,17 @@ test("history CSV has one row per entry", () => {
   const s = hist("2026-10-18T21:00", s => { s.planned = [[ms("2026-10-19T01:00"), ms("2026-10-19T02:00"), 1]]; });
   const h = addReading(recordHistory(s, new Date("2026-10-19T18:00")).history, null, 61, 58, new Date("2026-10-19T19:00"));
   assert.deepStrictEqual(historyCsv(h).split("\n"), [
-    "start,end,type,km,kwh,pct,est_pct,from_pct,note",
-    "2026-10-19 01:00,2026-10-19 02:00,charge,,9.9,,,,chosen",
-    "2026-10-19 07:30,2026-10-19 17:00,drive,78,-13.26,,,,\"17 kWh/100 km, schedule\"",
-    "2026-10-19 19:00,,reading,,,61,,,"]);
+    "start,end,type,km,kwh,pct,est_pct,from_pct,note,grid_kwh,cost_kr,cost_on_arrival_kr",
+    "2026-10-19 01:00,2026-10-19 02:00,charge,,9.9,,,,chosen,,,",
+    "2026-10-19 07:30,2026-10-19 17:00,drive,78,-13.26,,,,\"17 kWh/100 km, schedule\",,,",
+    "2026-10-19 19:00,,reading,,,61,,,,,,"]);
   // Logged charging sessions sit at their end, with the implied capacity and why one is left out
   const charges = [{ at: ms("2026-10-19T06:00"), from: 31, to: 90, kwh: 35.31, estStart: true, preheat: false },
     { at: ms("2026-10-19T20:00"), from: 70, to: 85, kwh: 9, estStart: false, preheat: false }];
   const rows = historyCsv(h, { ...clone(DEF), charges }).split("\n");
   assert.strictEqual(rows.length, 6);
-  assert.strictEqual(rows[2], ",2026-10-19 06:00,wallbox,,35.31,90,,31,\"53.9 kWh capacity, start estimated\"");
-  assert.strictEqual(rows[5], ",2026-10-19 20:00,wallbox,,9,85,,70,\"54.0 kWh capacity, left out: under 20 points\"");
+  assert.strictEqual(rows[2], ",2026-10-19 06:00,wallbox,,35.31,90,,31,\"53.9 kWh capacity, start estimated\",,,");
+  assert.strictEqual(rows[5], ",2026-10-19 20:00,wallbox,,9,85,,70,\"54.0 kWh capacity, left out: under 20 points\",,,");
 });
 
 /* ---------- explaining readings far off the estimate ---------- */
@@ -1544,6 +1544,68 @@ test("backup: Undo import is offered for a day, and only while nothing new is re
   assert.strictEqual(undoValid(null, s(old), new Date("2026-12-11T12:00")), false);
   // The app moving a day-old level forward on load isn't something the user added
   assert.strictEqual(undoValid(u, s([...old, { k: "level", at: at + 2e3, pct: 55, how: "roll" }]), new Date("2026-12-11T12:00")), true);
+});
+
+/* ---------- statistics ---------- */
+const zero = o => { for (const k in o) if (typeof o[k] === "number") o[k] = 0; else if (o[k] && typeof o[k] === "object") zero(o[k]); };
+const stS = () => { const s = clone(DEF); zero(s.t); s.chargerKw = 11; s.effPct = 90; return s; };   // total = spot × 1.25
+const HR = 3600e3;
+// kr(iso) gives the final price for each hour; 0.8 × 1000 DKK/MWh = 1 kr
+const priceMap = (from, to, kr) => { const m = new Map(); for (let t = ms(from); t < ms(to); t += HR) m.set(t, kr(new Date(t)) * 800); return m; };
+const chg = (a, b, x = {}) => ({ k: "charge", at: ms(a), end: ms(b), kwh: Math.round((ms(b) - ms(a)) / HR * 9.9 * 100) / 100, chosen: false, ...x });
+const drv = (at, x = {}) => ({ k: "drive", at: ms(at), dep: ms(at) - 9 * HR, date: at.slice(0, 10), km: 78, kwh: 15.6, cons: 20, src: "schedule", ...x });
+const near = (a, b) => assert.ok(Math.abs(a - b) < 0.011, `${a} vs ${b}`);
+const charges = h => h.filter(e => e.k === "charge");
+
+test("cost: hours at their own price, partly used hours, against charging on arrival", () => {
+  const p = priceMap("2026-12-01T00:00", "2026-12-03T00:00", d => d.getHours() >= 17 ? 3 : d.getHours() === 1 ? 2 : 1);
+  const [c] = charges(costHistory([drv("2026-12-01T17:00"), chg("2026-12-02T00:00", "2026-12-02T01:30")], p, stS()));
+  near(c.grid, 16.5); near(c.cost, 11 * 1 + 5.5 * 2); near(c.costHome, 16.5 * 3);
+});
+test("cost: negative prices, and the 25-hour day", () => {
+  const neg = priceMap("2026-12-01T00:00", "2026-12-02T00:00", () => -0.5);
+  const [n] = charges(costHistory([chg("2026-12-01T12:00", "2026-12-01T13:00")], neg, stS()));
+  near(n.cost, -5.5); assert.strictEqual(n.costHome, null);
+  const dst = priceMap("2026-10-25T00:00", "2026-10-26T00:00", () => 1);
+  const [d] = charges(costHistory([chg("2026-10-25T01:00", "2026-10-25T04:00")], dst, stS()));   // 4 real hours
+  near(d.cost, 44);
+});
+test("cost: arrival after an extra drive, and two sessions after one drive", () => {
+  const p = priceMap("2026-12-05T00:00", "2026-12-07T00:00", d => d.getDate() === 5 ? d.getHours() / 10 : 1);
+  const h = [drv("2026-12-05T10:00", { src: "errand", dep: null }), chg("2026-12-05T20:00", "2026-12-05T21:00"), chg("2026-12-06T02:00", "2026-12-06T03:00")];
+  const c = charges(costHistory(h, p, stS()));
+  near(c[0].costHome, 11 * 1.1);   // 11:00–12:00
+  near(c[1].costHome, 11 * 1.2);   // continues 12:00–13:00
+  const soon = charges(costHistory([h[0], chg("2026-12-05T10:30", "2026-12-05T11:30")], p, stS()))[0];
+  near(soon.costHome, soon.cost);  // never later than the session itself
+});
+test("cost: fixed once stored; missing prices leave it for later", () => {
+  const p = priceMap("2026-12-01T00:00", "2026-12-03T00:00", () => 1), s = stS();
+  const h = [drv("2026-12-01T17:00"), chg("2026-12-02T00:00", "2026-12-02T01:00")];
+  assert.deepStrictEqual(costDays(h).map(d => d.getTime()), [ms("2026-12-01T00:00"), ms("2026-12-02T00:00")]);
+  const part = new Map([...p].filter(([t]) => t >= ms("2026-12-02T00:00")));   // the arrival's price is missing
+  assert.strictEqual(costHistory(h, part, s), h);
+  const done = costHistory(h, p, s);
+  assert.deepStrictEqual(costDays(done), []);
+  s.t.elafgift = 5; s.effPct = 80;
+  assert.strictEqual(costHistory(done, p, s), done);
+  assert.strictEqual(h[1].cost, undefined);   // input untouched
+});
+test("cost: dropped when a session's times change, checked on load, in the CSV", () => {
+  const paid = { grid: 22, cost: 22, costHome: 60 };
+  const s = { ...stS(), histAt: ms("2026-12-02T02:00"), history: [chg("2026-12-02T00:00", "2026-12-02T02:00", paid)],
+    planned: [[ms("2026-12-02T02:00"), ms("2026-12-02T03:00")]] };
+  const joined = charges(recordHistory(s, new Date("2026-12-02T04:00")).history);
+  assert.strictEqual(joined.length, 1); assert.ok(!("cost" in joined[0]) && !("grid" in joined[0]) && !("costHome" in joined[0]));
+  const cut = charges(addCharge({ ...s, planned: [] }, new Date("2026-12-02T03:00"), { start: "00:30", end: "01:00", limit: 80 }).history);
+  assert.strictEqual(cut.length, 3); assert.ok(cut.every(e => !("cost" in e)));
+  // Charging elsewhere in time leaves the stored cost alone
+  const other = charges(addCharge({ ...s, planned: [] }, new Date("2026-12-02T05:00"), { start: "03:00", end: "04:00", limit: 80 }).history);
+  assert.strictEqual(other[0].cost, 22);
+  const [ok, bad] = stored({ history: [chg("2026-12-01T00:00", "2026-12-01T01:00", { ...paid, costHome: null }), chg("2026-12-02T00:00", "2026-12-02T01:00", { ...paid, cost: "x" })] }).history;
+  assert.strictEqual(ok.cost, 22); assert.ok(!("cost" in bad) && !("grid" in bad));
+  const csv = historyCsv(s.history).split("\n");
+  assert.ok(csv[0].endsWith(",note,grid_kwh,cost_kr,cost_on_arrival_kr")); assert.ok(csv[1].endsWith(",assumed,22,22,60"));
 });
 
 console.log(failed ? `\n${failed} failed` : "\nall passed");

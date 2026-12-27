@@ -85,7 +85,8 @@ function settingsFrom(raw){
   s.commit = c && ["plan","manual","adhoc","none"].includes(c.kind) && num(c.until) && num(c.at) && Array.isArray(c.windows)
     && c.windows.every(w=>win(w) && w.length===2) && (c.kind==="none" || (num(c.limit) && c.limit>=50 && c.limit<=100))
     ? { kind:c.kind, until:c.until, windows:c.windows, limit:c.kind==="none" ? null : c.limit, at:c.at } : null;
-  s.history=Array.isArray(s.history) ? s.history.filter(e=>e && HIST_KINDS.includes(e.k) && num(e.at)).slice(-2000) : [];
+  s.history=Array.isArray(s.history) ? s.history.filter(e=>e && HIST_KINDS.includes(e.k) && num(e.at)).slice(-2000)
+    .map(e=>(e.cost!=null || e.grid!=null || e.costHome!=null) && !(num(e.grid) && num(e.cost) && (e.costHome===null || num(e.costHome))) ? noCost(e) : e) : [];
   if (!num(s.histAt)) s.histAt=null;
   s.socLog=Array.isArray(s.socLog) ? s.socLog.filter(e=>e && num(e.at) && num(e.from) && num(e.km) && num(e.predKwh) && num(e.startKwh)).slice(-LOG_MAX) : [];
   const pctOk=v=>num(v) && v>=0 && v<=100;
@@ -652,7 +653,8 @@ function deviates(e, s){
 // What the app assumes happened, written once it's in the past and not recalculated afterwards (so changing the
 // weekly pattern doesn't rewrite past days). Entries, sorted by `at` (ms), kept HIST_DAYS:
 //   drive   { at: back, dep, date, km, kwh, cons, src: schedule|override }  the day's round trip, once it has ended
-//   charge  { at: start, end, kwh, chosen }  a charging window the app showed (assumed) or the user chose
+//   charge  { at: start, end, kwh, chosen, grid?, cost?, costHome? }  a charging window the app showed (assumed)
+//           or the user chose; what it cost is added by costHistory()
 //   drive   { …, dep: null, src: errand }   an errand (s.errands, setErrand()) at its time; one told with a
 //           reading (addErrand()) sits just before the reading
 //   reading { at, pct, estPct, diffKwh, chargedKwh, cause? }  a level set from the car, vs. the estimate then
@@ -688,7 +690,7 @@ function recordHistory(s, now){
     const ch=hist.filter(h=>h.k==="charge");
     if (ch.some(h=>h.at<=a && h.end>=b)) continue;
     const prev=ch.find(h=>Math.abs(h.end-a)<1000 && h.chosen===(c===1));
-    if (prev){ prev.end=b; prev.kwh=r2((b-prev.at)/H*kw); }
+    if (prev) hist[hist.indexOf(prev)]={ ...noCost(prev), end:b, kwh:r2((b-prev.at)/H*kw) };
     else hist.push({ k:"charge", at:a, end:b, kwh:r2((b-a)/H*kw), chosen:c===1 });
   }
   return { history:histSort(hist, t), histAt:t };
@@ -775,19 +777,57 @@ function tellErrand(s, km, at, now){
 function correctDrive(history, key, s){
   return history.map(e=>e.k==="drive" && e.date===key && e.src!=="errand" ? {...driveEntry(new Date(key+"T12:00"), s), at:e.at, dep:e.dep} : e);
 }
+// What each charging session cost, stored on its history entry once and never recalculated (so a tariff change
+// doesn't move past figures): grid (kWh from the grid), cost and costHome (kr incl. VAT). costHome is the same
+// energy charged on arrival instead, null when there is no earlier drive to arrive from. Dropped (noCost()) when
+// the session's times change, and then worked out again.
+const noCost = ({ grid, cost, costHome, ...e }) => e;
+const uncosted = history => history.filter(e=>e.k==="charge" && e.end>e.at && e.kwh>0 && e.cost==null);
+// When charging on arrival would have started for session e: home from the last drive before it (an extra drive
+// counts as an hour away), after any sessions since that drive, and never later than e itself. null: no drive.
+function arrivalStart(history, e){
+  const last=history.filter(h=>h.k==="drive" && h.at<=e.at).reduce((a,h)=>!a || h.at>a.at ? h : a, null);
+  if (!last) return null;
+  const since=history.filter(h=>h.k==="charge" && h.at>=last.at && h.at<e.at).reduce((a,h)=>a+h.end-h.at, 0);
+  return Math.min(e.at, last.at+(last.src==="errand" ? H : 0)+since);
+}
+// [UTC hour, share of the time] for each clock hour touched by [a, b)
+function hourShares(a, b){
+  const out=[];
+  for (let t=Math.floor(a/H)*H; t<b; t+=H) out.push([t, (Math.min(b,t+H)-Math.max(a,t))/(b-a)]);
+  return out;
+}
+// Fill in the sessions without a cost whose hours all have a price; the same array back if there is nothing to add.
+function costHistory(history, prices, s){
+  const add=new Map();
+  for (const e of uncosted(history)){
+    const grid=e.kwh/(s.effPct/100), start=arrivalStart(history, e);
+    const kr=a=>hourShares(a, a+e.end-e.at).reduce((sum,[t,f])=>sum+(prices.has(t) ? grid*f*totalPrice(prices.get(t), t, s) : NaN), 0);
+    const cost=kr(e.at), costHome=start==null ? null : kr(start);
+    if (!isNaN(cost) && !isNaN(costHome)) add.set(e, { ...e, grid:r2(grid), cost:r2(cost), costHome:costHome==null ? null : r2(costHome) });
+  }
+  return add.size ? history.map(e=>add.get(e) || e) : history;
+}
+// The days (local midnight, oldest first) whose prices the sessions without a cost need
+function costDays(history){
+  const days=new Set();
+  for (const e of uncosted(history)) for (const a of [e.at, arrivalStart(history, e)])
+    if (a!=null) for (const [t] of hourShares(a, a+e.end-e.at)) days.add(startOfDay(new Date(t)).getTime());
+  return [...days].sort((a,b)=>a-b).map(t=>new Date(t));
+}
 // One row per entry, for checking in a spreadsheet.
 function historyCsv(history, s=null){
   const ts=t=>`${dateKey(new Date(t))} ${hhmm(t)}`;
   const v=x=>{ const q=x==null ? "" : String(x); return /[",\n]/.test(q) ? `"${q.replace(/"/g,'""')}"` : q; };
   const rows=history.map(e=>[e.at, e.k==="drive" ? [ts(e.dep||e.at), e.dep ? ts(e.at) : "", "drive", e.km, -e.kwh, "", "", "", `${e.cons} kWh/100 km, ${e.src}`]
-    : e.k==="charge" ? [ts(e.at), ts(e.end), "charge", "", e.kwh, "", "", "", e.chosen ? "chosen" : "assumed"]
+    : e.k==="charge" ? [ts(e.at), ts(e.end), "charge", "", e.kwh, "", "", "", e.chosen ? "chosen" : "assumed", e.grid, e.cost, e.costHome]
     : e.k==="reading" ? [ts(e.at), "", "reading", "", e.diffKwh, e.pct, e.estPct, "", e.cause||""]
     : [ts(e.at), "", "level", "", "", e.pct, "", "", e.how]]);
   // Logged charging sessions (s.charges) at their end: wallbox kWh from from_pct to pct, with the implied capacity
   if (s) for (const r of capEstimate(s).rows) rows.push([r.at, ["", ts(r.at), "wallbox", "", r.kwh, r.to, "", r.from,
     [r.B==null ? "no gain" : `${r.B.toFixed(1)} kWh capacity`, r.estStart && "start estimated", r.preheat && "pre-heated", r.why && `left out: ${r.why}`].filter(Boolean).join(", ")]]);
   rows.sort((a,b)=>a[0]-b[0]);
-  return [["start","end","type","km","kwh","pct","est_pct","from_pct","note"], ...rows.map(r=>r[1])].map(r=>r.map(v).join(",")).join("\n");
+  return [["start","end","type","km","kwh","pct","est_pct","from_pct","note","grid_kwh","cost_kr","cost_on_arrival_kr"], ...rows.map(r=>Array.from({ length:12 }, (_,i)=>r[1][i]))].map(r=>r.map(v).join(",")).join("\n");
 }
 
 /* ---------- decision card ---------- */
@@ -900,7 +940,7 @@ function addCharge(s, now, w){
     const cut=(x,y)=>[...(x<a ? [[x,Math.min(y,a)]] : []), ...(y>b ? [[Math.max(x,b),y]] : [])];
     const before=planned.reduce((m,w)=>m+missedMs(s, Math.max(w[0],a), Math.min(w[1],b)), 0);
     planned=[...planned.flatMap(([x,y,...c])=>cut(x,y).map(w=>[...w,...c])), [a, b, 1]].sort((x,y)=>x[0]-y[0]);
-    history=history.flatMap(h=>h.k!=="charge" ? [h] : cut(h.at,h.end).map(([x,y])=>({ ...h, at:x, end:y, kwh:r2((y-x)/H*kw) })));
+    history=history.flatMap(h=>h.k!=="charge" || h.end<=a || h.at>=b ? [h] : cut(h.at,h.end).map(([x,y])=>({ ...noCost(h), at:x, end:y, kwh:r2((y-x)/H*kw) })));
     if (e<=t) history=histSort([...history, { k:"charge", at:a, end:b, kwh:r2((b-a)/H*kw), chosen:true }], t);
     soc=Math.min(100, soc+(missedMs(s, a, b)-before)/H*kw/capacity(s)*100);
   }
@@ -1069,5 +1109,5 @@ export {
   H, DEF, STORE, LIMITS, clone, getPath, setPath, clampSetting, migrateTariffs, settingsFrom,
   pad, dateKey, DOW, shortDay, monIdx, atTime, startOfDay, addDays, hhmm, round5, hm5, dayLabel,
   SEASON, consFor, isTariffWinter, tariff, priceParts, totalPrice, wpow, features, fitModel, parsePrices, demoData, setErrand, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor,
-  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, BACKUP_VERSION, backupFile, readBackup, backupNote, undoValid
+  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, BACKUP_VERSION, backupFile, readBackup, backupNote, undoValid, costHistory, costDays
 };
