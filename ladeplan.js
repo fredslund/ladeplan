@@ -686,9 +686,11 @@ function recordHistory(s, now){
   // The plan re-clips a running window on every recompute, so `planned` holds it in pieces: join touching ones
   const kw=s.chargerKw*s.effPct/100;
   for (const [a,b,c] of [...s.planned].sort((x,y)=>x[0]-y[0])){
-    if (b>t || b<=from) continue;
+    if (b>t || b<from) continue;   // b===from: cut at the last run, when it was still running
     const ch=hist.filter(h=>h.k==="charge");
     if (ch.some(h=>h.at<=a && h.end>=b)) continue;
+    // Parts of it recorded while it was interrupted for a moment
+    for (const h of ch) if (h.at>=a && h.end<=b) hist.splice(hist.indexOf(h), 1);
     const prev=ch.find(h=>Math.abs(h.end-a)<1000 && h.chosen===(c===1));
     if (prev) hist[hist.indexOf(prev)]={ ...noCost(prev), end:b, kwh:r2((b-prev.at)/H*kw) };
     else hist.push({ k:"charge", at:a, end:b, kwh:r2((b-a)/H*kw), chosen:c===1 });
@@ -740,7 +742,7 @@ function setErrand(s, at, km, now){
   const errands=[...s.errands.filter(e=>e.at!==at && e.at>keep), ...(km>0 ? [{ at, km }] : [])].sort((a,b)=>a.at-b.at);
   const rest=s.history.filter(e=>!(e.k==="drive" && e.src==="errand" && e.at===at));
   const soc=missedMs(s, at-1, at)>0 ? Math.min(100, Math.max(0, s.soc-kwhFor(km-old, new Date(at), s)/capacity(s)*100)) : s.soc;
-  return { errands, history: km>0 && at<=t ? histSort([...rest, errandEntry({ at, km }, s)], t) : rest, soc };
+  return { errands, history:recost(s.history, km>0 && at<=t ? histSort([...rest, errandEntry({ at, km }, s)], t) : rest), soc };
 }
 // The extra drives on the date of `day` (Date or ms), in time order, for the Next 7 days rows
 function errandsOn(s, day){
@@ -775,21 +777,25 @@ function tellErrand(s, km, at, now){
 }
 // After a km correction for a day: its drive entry (if recorded) takes the new distance.
 function correctDrive(history, key, s){
-  return history.map(e=>e.k==="drive" && e.date===key && e.src!=="errand" ? {...driveEntry(new Date(key+"T12:00"), s), at:e.at, dep:e.dep} : e);
+  return recost(history, history.map(e=>e.k==="drive" && e.date===key && e.src!=="errand" ? {...driveEntry(new Date(key+"T12:00"), s), at:e.at, dep:e.dep} : e));
 }
 // What each charging session cost, stored on its history entry once and never recalculated (so a tariff change
 // doesn't move past figures): grid (kWh from the grid), cost and costHome (kr incl. VAT). costHome is the same
 // energy charged on arrival instead, null when there is no earlier drive to arrive from. Dropped (noCost()) when
-// the session's times change, and then worked out again.
+// the session's times change, or the drive or charging before it does (recost()), and then worked out again.
 const noCost = ({ grid, cost, costHome, ...e }) => e;
 const uncosted = history => history.filter(e=>e.k==="charge" && e.end>e.at && e.kwh>0 && e.cost==null);
 // When charging on arrival would have started for session e: home from the last drive before it (an extra drive
 // counts as an hour away), after any sessions since that drive, and never later than e itself. null: no drive.
 function arrivalStart(history, e){
-  const last=history.filter(h=>h.k==="drive" && h.at<=e.at).reduce((a,h)=>!a || h.at>a.at ? h : a, null);
+  const last=history.filter(h=>h.k==="drive" && h.km>0 && h.at<=e.at).reduce((a,h)=>!a || h.at>a.at ? h : a, null);
   if (!last) return null;
   const since=history.filter(h=>h.k==="charge" && h.at>=last.at && h.at<e.at).reduce((a,h)=>a+h.end-h.at, 0);
   return Math.min(e.at, last.at+(last.src==="errand" ? H : 0)+since);
+}
+// After a change to past drives or charging: drop the cost of the sessions whose comparison now starts elsewhere
+function recost(before, after){
+  return after.map(e=>e.k==="charge" && e.cost!=null && arrivalStart(before, e)!==arrivalStart(after, e) ? noCost(e) : e);
 }
 // [UTC hour, share of the time] for each clock hour touched by [a, b)
 function hourShares(a, b){
@@ -965,6 +971,7 @@ function addCharge(s, now, w){
     planned=[...planned.flatMap(([x,y,...c])=>cut(x,y).map(w=>[...w,...c])), [a, b, 1]].sort((x,y)=>x[0]-y[0]);
     history=history.flatMap(h=>h.k!=="charge" || h.end<=a || h.at>=b ? [h] : cut(h.at,h.end).map(([x,y])=>({ ...noCost(h), at:x, end:y, kwh:r2((y-x)/H*kw) })));
     if (e<=t) history=histSort([...history, { k:"charge", at:a, end:b, kwh:r2((b-a)/H*kw), chosen:true }], t);
+    history=recost(s.history, history);
     soc=Math.min(100, soc+(missedMs(s, a, b)-before)/H*kw/capacity(s)*100);
   }
   if (e>t){

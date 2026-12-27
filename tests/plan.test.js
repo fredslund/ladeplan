@@ -1630,5 +1630,45 @@ test("stats: a session belongs to the month it starts in, also over New Year", (
   assert.deepStrictEqual([jan.key, jan.n, dec.key, dec.n], ["2027-01", 0, "2026-12", 1]);
 });
 
+test("cost: a commute corrected to 0 km is no arrival, and correcting it works the comparison out again", () => {
+  const p = priceMap("2026-11-30T00:00", "2026-12-03T00:00", d => d.getDate() === 1 ? 5 : d.getDate() === 30 ? 3 : 1), s = stS();
+  const h = costHistory([drv("2026-11-30T17:00"), drv("2026-12-01T17:00"), chg("2026-12-02T00:00", "2026-12-02T01:00")], p, s);
+  near(charges(h)[0].costHome, 55);
+  s.overrides = { "2026-12-01": 0 };
+  near(charges(costHistory(correctDrive(h, "2026-12-01", s), p, s))[0].costHome, 33);
+  s.overrides = { "2026-12-01": 50 };   // still a drive: the stored cost stays
+  assert.strictEqual(charges(correctDrive(h, "2026-12-01", s))[0].cost, 11);
+});
+test("cost: an extra drive or earlier charging added afterwards works the comparison out again", () => {
+  const p = priceMap("2026-12-01T00:00", "2026-12-03T00:00", d => d.getDate() === 1 ? 5 : d.getHours() === 15 ? 2 : 1), now = new Date("2026-12-02T22:30");
+  const s = { ...stS(), socAt: ms("2026-12-01T06:00"), readAt: ms("2026-12-01T06:00"), readSoc: 50 };
+  s.history = costHistory([drv("2026-12-01T17:00"), chg("2026-12-02T20:00", "2026-12-02T21:00")], p, s);
+  near(charges(s.history)[0].costHome, 55);
+  const added = setErrand(s, ms("2026-12-02T14:00"), 20, now);
+  const h = costHistory(added.history, p, s);
+  near(charges(h)[0].costHome, 22);
+  const gone = setErrand({ ...s, ...added, history: h }, ms("2026-12-02T14:00"), 0, now);
+  near(charges(costHistory(gone.history, p, s))[0].costHome, 55);
+  const more = addCharge(s, now, { start: "18:00", end: "19:00", limit: 80 }).history;
+  assert.ok(charges(more).every(e => !("cost" in e)));
+});
+test("history keeps the part of a session that ran before it was interrupted, once", () => {
+  const w = (a, b, ...c) => [ms(`2026-10-19T${a}`), ms(`2026-10-19T${b}`), ...c];
+  const s = hist("2026-10-18T21:00", s => { s.planned = [w("01:00", "03:00")]; });
+  const ch = () => charges(s.history).map(e => [hhmm(e.at), hhmm(e.end), e.chosen]);
+  Object.assign(s, recordHistory(s, new Date("2026-10-19T02:00")));
+  s.planned = [w("01:00", "02:00"), w("02:00", "03:00", 1)];   // accepted while running
+  Object.assign(s, recordHistory(s, new Date("2026-10-19T02:10")));
+  Object.assign(s, recordHistory(s, new Date("2026-10-19T04:00")));
+  Object.assign(s, recordHistory(s, new Date("2026-10-19T05:00")));
+  assert.deepStrictEqual(ch(), [["01:00", "02:00", false], ["02:00", "03:00", true]]);
+  // Interrupted and resumed within a second (dragging the level): notePlanned() joins the window again
+  Object.assign(s, { history: [], histAt: ms("2026-10-19T02:00"), planned: [w("01:00", "02:00")] });
+  Object.assign(s, recordHistory(s, new Date("2026-10-19T02:00:00.500")));
+  s.planned = [w("01:00", "03:00")];
+  Object.assign(s, recordHistory(s, new Date("2026-10-19T04:00")));
+  assert.deepStrictEqual(ch(), [["01:00", "03:00", false]]);
+});
+
 console.log(failed ? `\n${failed} failed` : "\nall passed");
 process.exit(failed ? 1 : 0);

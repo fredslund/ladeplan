@@ -945,7 +945,7 @@ function bindInputs(){
   });
   document.getElementById("capUse").addEventListener("change", e=>{ S.useEstCap=e.target.checked; saveSettings(); renderCap(); recompute(); });
   document.getElementById("consUse").addEventListener("change", e=>{ S.useEstCons=e.target.checked; saveSettings(); recompute(); });
-  document.getElementById("reload").addEventListener("click",()=>{ DEMO=false; load(); });
+  document.getElementById("reload").addEventListener("click",()=>{ if (DEMO) DATA=null; DEMO=false; load(); });   // example prices must not cost real sessions
   document.getElementById("demo").addEventListener("click",()=>{ DEMO=true; load(); });
 }
 
@@ -1030,7 +1030,7 @@ function storeCosts(prices){
   const h=costHistory(S.history, prices, S);
   if (h===S.history) return;
   S.history=h; saveSettings();
-  if (!document.getElementById("logView").hidden) renderLog();
+  if (!document.getElementById("logView").hidden) renderStats(new Date());   // not the forms, which may be in use
 }
 // On opening History: fetch the past days that sessions without a cost need (older than the prices loaded, or
 // missed while offline). A day that fails is tried again next time.
