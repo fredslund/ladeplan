@@ -2,7 +2,7 @@
 // Usage: TZ=Europe/Copenhagen node tests/plan.test.js
 import fs from "node:fs";
 import assert from "node:assert";
-import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, drivesFor, drivesDone, backupFile, readBackup, backupNote, undoValid, costHistory, costDays, monthStats } from "../ladeplan.js";
+import { demoData, buildHours, plan, DEF, clone, parsePrices, decide, settingsFrom, tariff, priceParts, totalPrice, round5, hm5, hhmm, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor, startOfDay, addDays, atTime, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, usableReading, readingQuestion, explainReading, addErrand, setErrand, logReading, relogKm, deviates, commitFrom, timerWindow, addCharge, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, drivesFor, drivesDone, backupFile, readBackup, backupNote, undoValid, costHistory, costDays, monthStats, effStats, tempHours, fillTemps } from "../ladeplan.js";
 
 if (process.env.TZ !== "Europe/Copenhagen") {
   console.error("Run with TZ=Europe/Copenhagen (the app assumes device time = Danish time).");
@@ -1669,6 +1669,82 @@ test("history keeps the part of a session that ran before it was interrupted, on
   Object.assign(s, recordHistory(s, new Date("2026-10-19T04:00")));
   assert.deepStrictEqual(ch(), [["01:00", "03:00", false]]);
 });
+
+/* ---------- efficiency ---------- */
+const nowE = new Date("2026-12-27T12:00");
+// A reading at the end of a stretch on `date`: the whole day, the drive to work or the drive home
+const er = (date, leg, pts, o = {}) => ({ at: ms(`${date}T${leg === "out" ? "09:00" : "18:00"}`), from: ms(`${date}T${leg === "back" ? "10:00" : "06:00"}`),
+  date, leg, km: leg === "day" ? 78 : 39, predKwh: 13, chargedKwh: 0, startKwh: 40, actKwh: 10, fromPct: 90, readPct: 90 - pts, temp: null, ...o });
+const eS = (socLog, o = {}) => ({ ...clone(DEF), socLog, ...o });
+const wb = date => ({ at: ms(`${date}T06:00`), from: 30, to: 80, kwh: 30, estStart: false, preheat: false });   // 0.6 kWh per point
+const close = (a, b, d = 0.05) => assert.ok(Math.abs(a - b) < d, `${a} vs ${b}`);
+
+test("efficiency: from the wall per 100 km and range, from the last 60 days", () => {
+  const log = [er("2026-10-05", "day", 40), er("2026-12-01", "day", 29), er("2026-12-02", "day", 30), er("2026-12-03", "day", 28)];
+  const e = effStats(eS(log, { charges: [wb("2026-12-02")], battery: 77, effPct: 80 }), nowE);
+  close(e.rate, 87 / 234 * 100); close(e.k, 0.6, 0.001); close(e.wall, 87 / 234 * 60); close(e.range, 234 / 87 * 100);
+  assert.deepStrictEqual([e.nDrives, e.nCharges], [3, 1]);
+  const none = effStats(eS(log), nowE);
+  assert.deepStrictEqual([none.wall, none.k, none.nCharges], [null, null, 0]); close(none.rate, 87 / 234 * 100);
+  const few = effStats(eS(log.slice(0, 3)), nowE);
+  assert.deepStrictEqual([few.rate, few.wall, few.range], [null, null, null]);
+  const empty = effStats(eS([]), nowE);
+  assert.deepStrictEqual([empty.rate, empty.out, empty.home, empty.bands, empty.dots], [null, null, null, [], []]);
+});
+test("efficiency: to work and home, junk left out, a cold drive home kept", () => {
+  const outs = ["01", "02", "03"].map(d => er(`2026-12-${d}`, "out", 12)), homes = ["01", "02", "03"].map(d => er(`2026-12-${d}`, "back", 16));
+  const cold = er("2026-12-04", "back", 24.18);   // 62 per 100 km
+  const junk = [er("2026-12-07", "back", 38), er("2026-12-08", "out", 2), er("2026-12-09", "back", 16, { chargedKwh: 5 }),
+    er("2026-12-10", "back", 16, { cause: "charging" }), er("2026-12-11", "back", 4, { km: 8 }), er("2026-12-14", "day", 48.4)];
+  const e = effStats(eS([...outs, ...homes, cold, ...junk]), nowE);
+  assert.deepStrictEqual([e.out.n, e.home.n, e.nDrives], [3, 4, 7]);
+  close(e.out.rate, 12 / 39 * 100); close(e.home.rate, 72.18 / 156 * 100);
+  const only = effStats(eS(homes), nowE);
+  assert.strictEqual(only.out, null); close(only.home.rate, 16 / 39 * 100); close(only.rate, 16 / 39 * 100);
+});
+test("efficiency: temperature bands, on whole-day equivalents", () => {
+  const log = [4.9, 5, 15, 15.1, -3, 20].map((temp, i) => er(`2026-12-0${i + 1}`, "day", 30, { temp }));
+  assert.deepStrictEqual(effStats(eS(log), nowE).bands.map(b => [b.label, b.n]), [["Below 5°", 2], ["5–15°", 2], ["Above 15°", 2]]);
+  assert.deepStrictEqual(effStats(eS(log.slice(0, 3)), nowE).bands.map(b => b.label), ["5–15°"]);
+  // Drives to work when mild and home when cold: the difference is the route, not the weather
+  const legs = ["01", "02", "03"].flatMap(d => [er(`2026-12-${d}`, "out", 12, { temp: 10 }), er(`2026-12-${d}`, "back", 16, { temp: 2 })]);
+  const e = effStats(eS(legs), nowE);
+  close(e.bands[0].rate, e.bands[1].rate); assert.strictEqual(e.dots.length, 6);
+  for (const d of e.dots) close(d.rate, 28 / 78 * 100);
+});
+test("efficiency: missing temperatures come from the hours driven in the history", () => {
+  const day = er("2026-12-01", "day", 30), home = er("2026-12-02", "back", 16), had = er("2026-12-03", "day", 30, { temp: 7 }), lost = er("2026-12-04", "day", 30);
+  const dr = d => ({ k: "drive", at: ms(`${d}T16:30`), dep: ms(`${d}T08:10`), date: d, km: 78, kwh: 13, cons: 17, src: "schedule" });
+  const s = eS([day, home, had, lost], { history: [dr("2026-12-01"), dr("2026-12-02"), dr("2026-12-03")], depart: "05:00", home: "22:00" });
+  const h = tempHours(s);
+  assert.deepStrictEqual([...h], [[day.at, [ms("2026-12-01T08:00"), ms("2026-12-01T16:00")]], [home.at, [ms("2026-12-02T16:00")]]]);
+  const log = fillTemps(s.socLog, h, new Map([[ms("2026-12-01T08:00"), 2], [ms("2026-12-01T16:00"), 5.1]]));
+  assert.deepStrictEqual(log.map(e => e.temp), [3.6, null, 7, null]);
+  assert.strictEqual(fillTemps(s.socLog, h, new Map([[ms("2026-12-01T08:00"), 2]])), s.socLog);
+});
+test("efficiency: longer history is kept without changing the estimates", () => {
+  const log = Array.from({ length: 70 }, (_, i) => er(dateKeyOf(i), "day", 28 + i % 4));
+  assert.strictEqual(stored({ socLog: log }).socLog.length, 70);
+  assert.deepStrictEqual([consEstimate(eS(log), nowE).rate, consEstimate(eS(log), nowE).n], [consEstimate(eS(log.slice(-60)), nowE).rate, 20]);
+  const charges = Array.from({ length: 60 }, (_, i) => wb(dateKeyOf(i)));
+  assert.strictEqual(stored({ charges }).charges.length, 60);
+  assert.strictEqual(capEstimate(eS([], { charges })).B, capEstimate(eS([], { charges: charges.slice(-50) })).B);
+});
+test("efficiency: a wrong reading doesn't move the to work/home conversion", () => {
+  const legs = ["01", "02", "03"].flatMap(d => [er(`2026-12-${d}`, "out", 12, { temp: 10 }), er(`2026-12-${d}`, "back", 16, { temp: 2 })]);
+  for (const [leg, pts] of [["back", 30], ["back", 28], ["back", 4], ["out", 28], ["out", 4]]) {
+    const e = effStats(eS([...legs, er("2026-12-04", leg, pts, { temp: 5 })]), nowE);
+    assert.strictEqual(e.nDrives, 6, `${leg} ${pts}`);
+    for (const d of e.dots) close(d.rate, 28 / 78 * 100);
+  }
+});
+test("efficiency: says whether drives to work and home were converted", () => {
+  const home = d => er(`2026-12-0${d}`, "back", 16), out = d => er(`2026-12-0${d}`, "out", 12);
+  assert.strictEqual(effStats(eS([1, 2, 3].flatMap(d => [home(d), out(d)])), nowE).legs, "converted");
+  assert.strictEqual(effStats(eS([home(1), home(2), home(3), out(1), out(2)]), nowE).legs, "raw");
+  assert.strictEqual(effStats(eS([er("2026-12-01", "day", 30)]), nowE).legs, null);
+});
+function dateKeyOf(i) { const d = new Date("2026-10-10T12:00"); d.setDate(d.getDate() + i); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
 
 console.log(failed ? `\n${failed} failed` : "\nall passed");
 process.exit(failed ? 1 : 0);

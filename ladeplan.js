@@ -31,11 +31,11 @@ const DEF = {
   commit: null                         // session choice: { kind: plan|manual|adhoc|none, until, windows, limit, at }
 };
 const STORE = "ladeplan.v1";
-const LOG_MAX = 60;
+const LOG_MAX = 400;
 const HIST_DAYS = 120;
 const HIST_KINDS = ["drive","charge","reading","level"];
 const CAR_MAX = 24;
-const CHARGES_MAX = 50;
+const CHARGES_MAX = 200;
 // Allowed range per numeric setting; out-of-range values are clamped, non-numbers fall back to the default.
 const LIMITS = {
   soc:[0,100], kmOneWay:[0,500], battery:[10,200], reserve:[0,50], maxSoc:[50,100], chargerKw:[1,22], effPct:[50,100], cheapFill:[0,5], oneWindowKr:[0,50],
@@ -201,11 +201,12 @@ function stretchPts(e, s){
   const a=pctAt(e.from), b=pctAt(e.at);
   return Number.isFinite(a) && Number.isFinite(b) ? r2(a-b) : r2(e.actKwh/capacity(s)*100);
 }
-// Why a socLog entry with a reading can't teach consumption, or null if it can
-function stretchWhy(e, s){
+// Why a socLog entry with a reading can't teach consumption, or null if it can. toDay: factor from the entry's rate
+// to a whole day's, for the plausible band
+function stretchWhy(e, s, toDay=1){
   if (!(Number.isFinite(e.chargedKwh) && e.chargedKwh<=0.05) || e.cause==="charging") return "charging";
   if (!(e.km>=CONS_MIN_KM)) return "under 10 km";
-  const rate=stretchPts(e, s)/e.km*100;
+  const rate=stretchPts(e, s)/e.km*100*toDay;
   return rate>=CONS_LO && rate<=CONS_HI ? null : "implausible";
 }
 // { rate, prior, pm, n, active, kwh, f, nOut, nBack, rows }: points/100 km blended with the season value for `day`
@@ -633,6 +634,66 @@ function driveTemp(s, from, to, weather){
   }
   const ts=hrs.map(t=>weather.get(Math.floor(t/H)*H)).filter(w=>w && Number.isFinite(w.tdk)).map(w=>w.tdk);
   return ts.length ? Math.round(ts.reduce((a,v)=>a+v, 0)/ts.length*10)/10 : null;
+}
+/* ---------- efficiency (measured drives and charges, for interest only) ---------- */
+// Everything here comes from readings: drives between two readings with no charging in between, over the whole
+// socLog, and logged wallbox charges. Nothing in the planner uses it. Rates are points per 100 km, total ÷ total.
+// A drive to work or home counts as a whole-day equivalent (toDay) once there are EFF_LEGS plain ones each way, so
+// reading more often at one end doesn't look like weather, and a cold drive home isn't dropped as implausible.
+const EFF_DAYS = 60, EFF_TOP = 3, EFF_MIN = 2, EFF_LEGS = 3;
+function measuredDrives(s){
+  const all=(s.socLog || []).filter(e=>e.actKwh!=null).map(e=>({ e, pts:stretchPts(e, s), toDay:1 }));
+  // The median, so a wrong reading that happens to fit the wide band doesn't move the conversion
+  const mid=rs=>{ const v=rs.map(r=>r.pts/r.e.km*100).sort((a,b)=>a-b), m=v.length/2; return v.length%2 ? v[Math.floor(m)] : (v[m-1]+v[m])/2; };
+  // Legs of a plain commute day, in a band wide enough for either side of the split
+  const lo=2*SPLIT_MIN, hi=2*SPLIT_MAX;
+  const plain=leg=>all.filter(r=>r.e.leg===leg && Math.abs(r.e.km-s.kmOneWay)<0.5 && (!stretchWhy(r.e, s, 1/lo) || !stretchWhy(r.e, s, 1/hi)));
+  const outs=plain("out"), backs=plain("back");
+  if (outs.length>=EFF_LEGS && backs.length>=EFF_LEGS){
+    const o=mid(outs), b=mid(backs), k=x=>Math.min(1/lo, Math.max(1/hi, (o+b)/2/x));
+    for (const r of all) if (r.e.leg==="out" || r.e.leg==="back") r.converted=true;
+    for (const r of all) r.toDay = r.e.leg==="out" ? k(o) : r.e.leg==="back" ? k(b) : 1;
+  }
+  return all.filter(r=>!stretchWhy(r.e, s, r.toDay)).map(r=>({ ...r, plain:outs.includes(r) || backs.includes(r) }));
+}
+// { rate, wall, range, nDrives, k, nCharges, out, home, legs, bands, dots }: points and wallbox kWh per 100 km and km on a
+// full battery over the last EFF_DAYS (null with under EFF_TOP drives; wall also without a usable charge); k: wallbox
+// kWh per point (capEstimate()), so wall depends on neither the capacity nor the efficiency setting; the drives to
+// work and home { rate, n }; legs: whether those were "converted" to a whole day or are "raw" (null: none); by temperature [{ label, rate, n }]; and one dot { at, temp, rate } per drive.
+function effStats(s, now){
+  const ds=measuredDrives(s), sum=(xs, f)=>xs.reduce((a,x)=>a+f(x), 0);
+  const day=rs=>sum(rs, r=>r.pts*r.toDay)/sum(rs, r=>r.e.km)*100;
+  const recent=ds.filter(r=>r.e.at>=now.getTime()-EFF_DAYS*DAY), cap=capEstimate(s);
+  const rate=recent.length>=EFF_TOP ? day(recent) : null;
+  const leg=l=>{ const rs=ds.filter(r=>r.plain && r.e.leg===l); return rs.length>=EFF_MIN ? { rate:sum(rs, r=>r.pts)/sum(rs, r=>r.e.km)*100, n:rs.length } : null; };
+  const warm=ds.filter(r=>Number.isFinite(r.e.temp));
+  const bands=[["Below 5°", t=>t<5], ["5–15°", t=>t>=5 && t<=15], ["Above 15°", t=>t>15]]
+    .map(([label, f])=>{ const rs=warm.filter(r=>f(r.e.temp)); return { label, n:rs.length, rate:rs.length ? day(rs) : null }; }).filter(b=>b.n>=EFF_MIN);
+  return { rate, wall:rate!=null && cap.k!=null ? rate*cap.k : null, range:rate!=null ? 1e4/rate : null, nDrives:recent.length,
+    k:cap.k, nCharges:cap.n, out:leg("out"), home:leg("back"),
+    legs:ds.some(r=>r.converted) ? "converted" : ds.some(r=>r.e.leg==="out" || r.e.leg==="back") ? "raw" : null, bands, dots:warm.map(r=>({ at:r.e.at, temp:r.e.temp, rate:r.pts*r.toDay/r.e.km*100 })) };
+}
+// The hours driven in each measured drive without a temperature, from the history (so a later change of the weekly
+// pattern doesn't matter): Map(reading at -> [UTC hour ms]), same hours as driveTemp()
+function tempHours(s){
+  const out=new Map();
+  for (const { e } of measuredDrives(s)){
+    if (Number.isFinite(e.temp)) continue;
+    const hrs=s.history.filter(h=>h.k==="drive" && h.km>0).flatMap(h=>h.dep ? [h.dep, h.at] : [h.at])
+      .filter(t=>t>e.from && t<=e.at).map(t=>Math.floor(t/H)*H);
+    if (hrs.length) out.set(e.at, hrs);
+  }
+  return out;
+}
+// Store the mean temperature of those hours (temps: UTC hour ms -> °C) where all are known
+function fillTemps(log, hours, temps){
+  let changed=false;
+  const next=log.map(e=>{
+    const hrs=hours.get(e.at);
+    if (!hrs || Number.isFinite(e.temp) || !hrs.every(t=>Number.isFinite(temps.get(t)))) return e;
+    changed=true; return { ...e, temp:Math.round(hrs.reduce((a,t)=>a+temps.get(t), 0)/hrs.length*10)/10 };
+  });
+  return changed ? next : log;
 }
 // Whether a log entry can teach consumption (see consEstimate()): a reading with no charging in between, 10+ km,
 // and 15–60 points/100 km, so a missed or unknown charge doesn't count as driving.
@@ -1139,5 +1200,5 @@ export {
   H, DEF, STORE, LIMITS, clone, getPath, setPath, clampSetting, migrateTariffs, settingsFrom,
   pad, dateKey, DOW, shortDay, monIdx, atTime, startOfDay, addDays, hhmm, round5, hm5, dayLabel,
   SEASON, consFor, isTariffWinter, tariff, priceParts, totalPrice, wpow, features, fitModel, parsePrices, demoData, setErrand, oneWindow, recentDays, cheapLimit, priceRating, kmOn, patternKm, commuteOn, kwhFor,
-  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, BACKUP_VERSION, backupFile, readBackup, backupNote, undoValid, costHistory, costDays, monthStats
+  buildHours, drivesFor, plan, capEstimate, capacity, logCharge, chargeDraft, chargePrompt, readStart, fmtKr, pct, decide, LOG_MAX, drivesDone, notePlanned, levelEst, socEstimate, readingEst, rollLevel, recordHistory, addReading, addLevel, correctDrive, historyCsv, HIST_DAYS, logReading, relogKm, deviates, usableReading, readingQuestion, explainReading, addErrand, limitFor, commitFrom, timerWindow, addCharge, missedMs, driveTemp, consEstimate, stretchPts, tellErrand, errandsOn, errandTime, outShare, BACKUP_VERSION, backupFile, readBackup, backupNote, undoValid, costHistory, costDays, monthStats, effStats, tempHours, fillTemps
 };
